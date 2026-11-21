@@ -1409,6 +1409,57 @@ body {
   margin-bottom: 8px;
 }
 
+.podium-avatar-wrap {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  margin: 0 auto 12px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
+  background: #0f172a;
+}
+
+.podium-card:hover .podium-avatar-wrap {
+  transform: scale(1.06);
+}
+
+.podium-avatar-wrap.gold {
+  border: 3px solid #fbbf24;
+  box-shadow: 0 0 24px rgba(251, 191, 36, 0.45);
+  width: 78px;
+  height: 78px;
+}
+
+.podium-avatar-wrap.silver {
+  border: 3px solid #cbd5e1;
+  box-shadow: 0 0 18px rgba(203, 213, 225, 0.35);
+}
+
+.podium-avatar-wrap.bronze {
+  border: 3px solid #f59e0b;
+  box-shadow: 0 0 18px rgba(245, 158, 11, 0.35);
+}
+
+.podium-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  display: block;
+}
+
+.podium-avatar-fallback {
+  font-size: 34px;
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .podium-name {
   font-size: 15px;
   font-weight: 800;
@@ -1503,17 +1554,29 @@ body {
 }
 
 .member-avatar-mini {
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
   border-radius: 50%;
   background: linear-gradient(135deg, #3b82f6, #6366f1);
   color: #fff;
   font-weight: 700;
-  font-size: 12px;
+  font-size: 13px;
   display: flex;
   align-items: center;
   justify-content: center;
   box-shadow: 0 0 8px rgba(59, 130, 246, 0.35);
+}
+
+.member-avatar-mini-img {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1.5px solid rgba(56, 189, 248, 0.5);
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.25);
+  display: block;
 }
 
 @keyframes slideIn {

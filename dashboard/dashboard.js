@@ -1336,7 +1336,11 @@ function renderLeaderboardPage(lbData) {
       ${top3[1] ? `
       <div class="podium-card podium-silver">
         <div class="podium-rank-badge silver">🥈 2nd</div>
-        <div class="podium-avatar">🥈</div>
+        ${top3[1].avatar ? `
+          <div class="podium-avatar-wrap silver">
+            <img src="${escapeHtml(top3[1].avatar)}" alt="${escapeHtml(top3[1].display_name || top3[1].name)}" class="podium-avatar-img" onerror="this.parentElement.innerHTML='<div class=\\'podium-avatar-fallback\\'>🥈</div>'">
+          </div>
+        ` : `<div class="podium-avatar-fallback">🥈</div>`}
         <div class="podium-name">${escapeHtml(top3[1].display_name || top3[1].name)}</div>
         <div class="podium-handle">@${escapeHtml(top3[1].discord_username || 'unlinked')}</div>
         <div class="podium-points">${top3[1].points} <small>PTS</small></div>
@@ -1352,7 +1356,11 @@ function renderLeaderboardPage(lbData) {
       <div class="podium-card podium-gold champion">
         <div class="podium-crown">👑</div>
         <div class="podium-rank-badge gold">🥇 1st Place</div>
-        <div class="podium-avatar">🥇</div>
+        ${top3[0].avatar ? `
+          <div class="podium-avatar-wrap gold">
+            <img src="${escapeHtml(top3[0].avatar)}" alt="${escapeHtml(top3[0].display_name || top3[0].name)}" class="podium-avatar-img" onerror="this.parentElement.innerHTML='<div class=\\'podium-avatar-fallback\\'>🥇</div>'">
+          </div>
+        ` : `<div class="podium-avatar-fallback">🥇</div>`}
         <div class="podium-name">${escapeHtml(top3[0].display_name || top3[0].name)}</div>
         <div class="podium-handle">@${escapeHtml(top3[0].discord_username || 'unlinked')}</div>
         <div class="podium-points">${top3[0].points} <small>PTS</small></div>
@@ -1367,7 +1375,11 @@ function renderLeaderboardPage(lbData) {
       ${top3[2] ? `
       <div class="podium-card podium-bronze">
         <div class="podium-rank-badge bronze">🥉 3rd</div>
-        <div class="podium-avatar">🥉</div>
+        ${top3[2].avatar ? `
+          <div class="podium-avatar-wrap bronze">
+            <img src="${escapeHtml(top3[2].avatar)}" alt="${escapeHtml(top3[2].display_name || top3[2].name)}" class="podium-avatar-img" onerror="this.parentElement.innerHTML='<div class=\\'podium-avatar-fallback\\'>🥉</div>'">
+          </div>
+        ` : `<div class="podium-avatar-fallback">🥉</div>`}
         <div class="podium-name">${escapeHtml(top3[2].display_name || top3[2].name)}</div>
         <div class="podium-handle">@${escapeHtml(top3[2].discord_username || 'unlinked')}</div>
         <div class="podium-points">${top3[2].points} <small>PTS</small></div>
@@ -1435,8 +1447,11 @@ function renderLeaderboardPage(lbData) {
                 <span class="rank-badge ${rankClass}">${rankIcon}</span>
               </td>
               <td>
-                <div style="display: flex; align-items: center; gap: 10px;">
-                  <div class="member-avatar-mini">${(m.display_name || m.name || 'M').charAt(0).toUpperCase()}</div>
+                <div style="display: flex; align-items: center; gap: 12px;">
+                  ${m.avatar 
+                    ? `<img src="${escapeHtml(m.avatar)}" alt="${escapeHtml(m.display_name || m.name)}" class="member-avatar-mini-img" onerror="this.outerHTML='<div class=\\'member-avatar-mini\\'>${escapeHtml((m.display_name || m.name || 'M').charAt(0).toUpperCase())}</div>'">`
+                    : `<div class="member-avatar-mini">${escapeHtml((m.display_name || m.name || 'M').charAt(0).toUpperCase())}</div>`
+                  }
                   <div>
                     <strong style="color: #fff; font-size: 14px;">${escapeHtml(m.display_name || m.name || 'Member')}</strong>
                   </div>

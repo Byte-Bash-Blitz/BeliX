@@ -420,13 +420,56 @@ app.get('/api/meeting/tracker/download', async (req, res) => {
     }
 });
 
+const discordAvatarCache = new Map(); // discordId -> { avatarUrl, expiresAt }
+
+async function resolveDiscordAvatar(discordId, username = null) {
+    if (!discordId && !username) return null;
+    const now = Date.now();
+
+    if (discordId && discordAvatarCache.has(discordId)) {
+        const cached = discordAvatarCache.get(discordId);
+        if (cached && cached.expiresAt > now) return cached.avatarUrl;
+    }
+
+    try {
+        let user = null;
+        if (discordId) {
+            user = client.users.cache.get(discordId);
+            if (!user) {
+                user = await client.users.fetch(discordId).catch(() => null);
+            }
+        }
+        if (!user && username) {
+            user = client.users.cache.find(u => u.username?.toLowerCase() === username.toLowerCase());
+        }
+
+        if (user && user.displayAvatarURL) {
+            const avatarUrl = user.displayAvatarURL({ dynamic: true, size: 128 });
+            if (discordId) {
+                discordAvatarCache.set(discordId, { avatarUrl, expiresAt: now + 3600000 }); // Cache 1 hour
+            }
+            return avatarUrl;
+        }
+    } catch (e) {}
+
+    return null;
+}
+
 app.get('/api/leaderboard', async (req, res) => {
     try {
         const leaderboard = await getLeaderboard(100);
+        const enriched = await Promise.all(leaderboard.map(async (item) => {
+            const avatar = await resolveDiscordAvatar(item.discord_id, item.discord_username);
+            return {
+                ...item,
+                avatar: avatar || null
+            };
+        }));
+
         res.json({
             success: true,
-            totalMembers: leaderboard.length,
-            leaderboard,
+            totalMembers: enriched.length,
+            leaderboard: enriched,
             generatedAt: new Date().toISOString()
         });
     } catch (error) {

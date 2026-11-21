@@ -14,17 +14,15 @@ process.on('uncaughtException', (err) => {
 const { Client, GatewayIntentBits, Partials } = require('discord.js');
 const { handleWelcomeMessage } = require('./features/welcome');
 const { handleProgressUpdate } = require('./features/progressupdate');
-//const { handleDailyTerminology } = require('./features/dailyTerminology');
 const { handleSlashCommands } = require('./features/slashCommands');
 const { handleMemberSync } = require('./features/memberSync');
 const { handleBirthdayAnnouncement } = require('./features/birthdayAnnouncement');
 const { handleScheduledReminders } = require('./features/scheduledReminders');
-//const { setupDailyQuestion } = require('./features/dailyQuestionPoster');
 const { handleVibeCodeReport } = require('./features/dailyVibeCodeReport');
 const { handleGatheringScheduler, getGatheringSnapshot, getMeetingTrackerData, resetTrackerToFresh, getDateStrInIST, getDayAndDateInfo } = require('./features/dailyGatheringscheduler');
 const { handleVoiceAssistant } = require('./features/voiceAssistant/voiceAssistant');
 const { groqVoice } = require('./features/voiceAssistant/groqVoice');
-const { getAllMembers, getAttendanceAnalytics, getWeeklyAttendanceReport, clearAllAttendanceData, clearOlderAttendanceData } = require('./database/db');
+const { getAllMembers, getAttendanceAnalytics, getWeeklyAttendanceReport, getLeaderboard, clearAllAttendanceData, clearOlderAttendanceData } = require('./database/db');
 // Express setup
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -88,16 +86,21 @@ client.once('ready', async () => {
     recordDashboardEvent('bot', `Connected to Discord as ${client.user.tag}`);
 });
 
+// Intercept low-level Discord gateway debug events for voice packet verification
+client.on('debug', (info) => {
+    if (info && info.startsWith('[VOICE]')) {
+        console.log(`[DISCORD GATEWAY] ${info}`);
+    }
+});
+
 // Setup features
 console.log('Setting up bot features...');
 handleWelcomeMessage(client);
 handleProgressUpdate(client);
-// handleDailyTerminology(client);
 handleSlashCommands(client);
 handleMemberSync(client);
 handleBirthdayAnnouncement(client);
 handleScheduledReminders(client);
-// setupDailyQuestion(client);
 handleVibeCodeReport(client);
 handleGatheringScheduler(client);
 handleVoiceAssistant(client);
@@ -414,6 +417,21 @@ app.get('/api/meeting/tracker/download', async (req, res) => {
     } catch (error) {
         console.error('Meeting tracker download error:', error);
         res.status(500).send('Error generating meeting tracker CSV');
+    }
+});
+
+app.get('/api/leaderboard', async (req, res) => {
+    try {
+        const leaderboard = await getLeaderboard(100);
+        res.json({
+            success: true,
+            totalMembers: leaderboard.length,
+            leaderboard,
+            generatedAt: new Date().toISOString()
+        });
+    } catch (error) {
+        console.error('Dashboard leaderboard error:', error);
+        res.status(500).json({ error: 'Unable to load leaderboard.' });
     }
 });
 

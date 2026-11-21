@@ -47,17 +47,31 @@ class VoiceAudioPlayer extends EventEmitter {
 
     _setupListeners() {
         this.player.on(AudioPlayerStatus.Playing, () => {
+            const trackType = this.currentTrack?.metadata?.type || 'voice';
+            if (trackType === 'intro') {
+                console.log('[INTRO] Fish Audio playback started');
+            } else {
+                console.log(`[VOICE] Playback started (${trackType})`);
+            }
             this.emit('start', this.currentTrack);
         });
 
         this.player.on(AudioPlayerStatus.Idle, () => {
+            const trackType = this.currentTrack?.metadata?.type || 'voice';
+            if (this.currentTrack) {
+                if (trackType === 'intro') {
+                    console.log('[INTRO] Playback completed');
+                } else {
+                    console.log(`[VOICE] Playback completed (${trackType})`);
+                }
+            }
             this.currentTrack = null;
             this.emit('finish');
             this._playNext();
         });
 
         this.player.on('error', (error) => {
-            console.error('Discord Voice AudioPlayer error:', error.message);
+            console.error('[VOICE ERROR] Discord Voice AudioPlayer error:', error.message);
             this.emit('error', error);
             this.currentTrack = null;
             this._playNext();

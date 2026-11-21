@@ -485,33 +485,137 @@ async function setPoints(memberId, points) {
 const EXCLUDED_MEMBERS = ['Haleel Rahman', 'Jerlin Shabi'];
 
 async function getLeaderboard(limit = 100) {
-    if (!dbAvailable) return [];
+    if (!dbAvailable) {
+        try {
+            const localProfiles = require('./memberProfiles.json') || [];
+            return localProfiles.map((m, idx) => ({
+                rank: idx + 1,
+                member_id: m.id || idx + 1,
+                points: m.belmonts_points || 0,
+                name: m.name || m.displayName || 'Clan Member',
+                display_name: m.displayName || m.name || 'Clan Member',
+                discord_username: m.discordUsername || m.username || 'unlinked',
+                discord_id: m.discordId || null,
+                role: m.team || 'Member',
+                meetings_attended: 0,
+                meetings_eligible_45: 0,
+                total_voice_minutes: 0,
+                meeting_points: 0,
+                attendance_rate: 0,
+                members: m
+            }));
+        } catch (e) {
+            return [];
+        }
+    }
+
     try {
-        // First, get all members
+        // 1. Fetch members ordered by belmonts_points descending
         const { data: membersData, error: membersError } = await supabase
             .from('members')
             .select('*')
+            .order('belmonts_points', { ascending: false, nullsFirst: false })
             .limit(limit);
 
         if (membersError) {
-            console.error('Error fetching members:', membersError);
-            return [];
+            console.error('Error fetching members for leaderboard:', membersError);
+            try {
+                const localProfiles = require('./memberProfiles.json') || [];
+                return localProfiles.map((m, idx) => ({
+                    rank: idx + 1,
+                    member_id: m.id || idx + 1,
+                    points: m.belmonts_points || 0,
+                    name: m.name || m.displayName || 'Clan Member',
+                    display_name: m.displayName || m.name || 'Clan Member',
+                    discord_username: m.discordUsername || m.username || 'unlinked',
+                    discord_id: m.discordId || null,
+                    role: m.team || 'Member',
+                    meetings_attended: 0,
+                    meetings_eligible_45: 0,
+                    total_voice_minutes: 0,
+                    meeting_points: 0,
+                    attendance_rate: 0,
+                    members: m
+                }));
+            } catch (e) {
+                return [];
+            }
         }
 
-        // Merge members with their points (default to 0 if no points)
-        // Filter out excluded members
-        const leaderboard = membersData
-            .filter(member => !EXCLUDED_MEMBERS.includes(member.display_name) && !EXCLUDED_MEMBERS.includes(member.name) && !EXCLUDED_MEMBERS.includes(member.discord_username))
-            .map(member => {
-                return {
-                    member_id: member.member_id,
-                    points: member?.belmonts_points || 0,
-                    members: member
-                };
-            });
+        // 2. Fetch aggregate attendance stats from meeting_attendance table
+        const { data: attendanceData, error: attError } = await supabase
+            .from('meeting_attendance')
+            .select('member_id, total_duration_minutes, voice_duration_minutes, attendance_status, points_awarded');
 
-        // Sort by points descending
+        const memberAttMap = new Map();
+        if (!attError && attendanceData) {
+            attendanceData.forEach(att => {
+                if (!att.member_id) return;
+                const mId = Number(att.member_id);
+                if (!memberAttMap.has(mId)) {
+                    memberAttMap.set(mId, {
+                        meetingsAttended: 0,
+                        meetingsEligible45: 0,
+                        totalVoiceMinutes: 0,
+                        meetingPoints: 0,
+                    });
+                }
+                const stats = memberAttMap.get(mId);
+                stats.meetingsAttended += 1;
+                const dur = Number(att.total_duration_minutes || att.voice_duration_minutes || 0);
+                if (dur >= 45 || att.attendance_status === 'PRESENT') {
+                    stats.meetingsEligible45 += 1;
+                }
+                stats.totalVoiceMinutes += dur;
+                stats.meetingPoints += Number(att.points_awarded || 0);
+            });
+        }
+
+        // 3. Filter out excluded members and assign rank
+        const filtered = (membersData || []).filter(member => 
+            !EXCLUDED_MEMBERS.includes(member.display_name) && 
+            !EXCLUDED_MEMBERS.includes(member.name) && 
+            !EXCLUDED_MEMBERS.includes(member.discord_username)
+        );
+
+        const leaderboard = filtered.map((member, index) => {
+            const mId = Number(member.member_id);
+            const attStats = memberAttMap.get(mId) || {
+                meetingsAttended: 0,
+                meetingsEligible45: 0,
+                totalVoiceMinutes: 0,
+                meetingPoints: 0,
+            };
+
+            const points = member?.belmonts_points !== null && member?.belmonts_points !== undefined
+                ? Number(member.belmonts_points)
+                : 0;
+
+            return {
+                rank: index + 1,
+                member_id: member.member_id,
+                points: points,
+                name: member.name || member.display_name || 'Clan Member',
+                display_name: member.display_name || member.name || 'Clan Member',
+                discord_username: member.discord_username || 'unlinked',
+                discord_id: member.members_discord_id || null,
+                role: member.role || 'Clan Member',
+                meetings_attended: attStats.meetingsAttended,
+                meetings_eligible_45: attStats.meetingsEligible45,
+                total_voice_minutes: attStats.totalVoiceMinutes,
+                meeting_points: attStats.meetingPoints,
+                attendance_rate: attStats.meetingsAttended > 0
+                    ? Math.round((attStats.meetingsEligible45 / attStats.meetingsAttended) * 100)
+                    : 0,
+                updated_at: member.updated_at || null,
+                members: member // Preserve backwards compatibility with slashCommands /leaderboard
+            };
+        });
+
+        // Ensure strictly sorted by points descending
         leaderboard.sort((a, b) => b.points - a.points);
+        // Re-assign ranks after sort
+        leaderboard.forEach((item, idx) => { item.rank = idx + 1; });
 
         return leaderboard;
     } catch (error) {
@@ -1004,7 +1108,7 @@ async function getMeetingVoiceSessions(meetingId) {
 }
 
 async function awardMeetingPoints(meetingId, memberId, pointsToAdd = 10) {
-    if (!dbAvailable) return false;
+    if (!dbAvailable || pointsToAdd <= 0) return false;
     try {
         const { data, error } = await supabase
             .from('meeting_point_awards')

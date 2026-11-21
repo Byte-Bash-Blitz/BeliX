@@ -31,8 +31,12 @@ class VoiceSession {
         this.startedAt = new Date();
         this.questionsAnswered = 0;
         this.isProcessing = false;
+        this.hasPlayedIntro = false;
+        this.cachedIntroBuffer = null;
+        this.cachedIntroFormat = 'mp3';
+        this.cachedIntroText = null;
 
-        this.connectionManager = new VoiceConnectionManager();
+        this.connectionManager = VoiceConnectionManager.getManager(this.guild.id);
         this.conversation = new ConversationManager(12);
         this.audioPlayer = new VoiceAudioPlayer();
         this.audioReceiver = null;
@@ -42,15 +46,15 @@ class VoiceSession {
      * Initializes the voice session: connects, announces presence, sets up pipelines.
      */
     async start() {
-        console.log(`Starting voice session for guild ${this.guild.name} (${this.guild.id}) in channel ${this.voiceChannel.name}...`);
+        console.log(`[VOICE] Starting voice session for guild ${this.guild.name} (${this.guild.id}) in channel #${this.voiceChannel.name}...`);
 
         // Check permissions
         const permCheck = this.connectionManager.checkPermissions(this.voiceChannel, this.client);
         if (!permCheck.hasPermissions) {
-            throw new Error(`Missing required voice permissions in #${this.voiceChannel.name}: ${permCheck.missing.join(', ')}`);
+            throw new Error(`[VOICE ERROR] Missing required voice permissions in #${this.voiceChannel.name}: ${permCheck.missing.join(', ')}`);
         }
 
-        // Join channel
+        // Join channel using centralized manager
         const connection = await this.connectionManager.join(this.voiceChannel);
 
         // Attach audio player to connection
@@ -78,22 +82,53 @@ class VoiceSession {
             this.textChannel.send({ embeds: [embed] }).catch(err => console.warn('Could not send session embed:', err.message));
         }
 
-        // Brief 500ms stabilization buffer to let UDP hole-punching and Discord voice
-        // connection settle completely before transmitting audio, preventing initial voice stutter/breaking
-        await new Promise(resolve => setTimeout(resolve, 500));
-
-        // Generate and play introduction audio
-        this._playIntroduction();
+        // Play intro audio once connection is Ready (Task 3 requirement)
+        if (!this.hasPlayedIntro) {
+            await this._playIntroduction();
+        }
     }
 
+    /**
+     * Plays the meeting intro audio using Fish Audio.
+     * Guarantees intro plays only after connection is Ready, never duplicates,
+     * and reuses cached audio instead of regenerating on reconnect.
+     */
     async _playIntroduction() {
+        if (this.hasPlayedIntro) {
+            return;
+        }
+
+        // Verify connection is Ready before attempting playback
+        if (!this.connectionManager.getStatus().isConnected) {
+            console.log('[VOICE] Waiting for connection to reach Ready before playing intro...');
+            try {
+                await this.connectionManager.waitForReady(15000);
+            } catch (err) {
+                console.error('[VOICE ERROR] Could not play intro audio - connection never reached Ready:', err.message);
+                return;
+            }
+        }
+
         try {
-            console.log('Generating voice introduction for meeting...');
-            const introText = await groqVoice.generateIntroduction(this.voiceChannel.name);
-            const { buffer, format } = await speechGenerator.generateSpeech(introText);
-            this.audioPlayer.enqueue(buffer, { type: 'intro', text: introText });
+            if (!this.cachedIntroBuffer) {
+                console.log('[FISH AUDIO] Generating intro...');
+                const introText = await groqVoice.generateIntroduction(this.voiceChannel.name);
+                const { buffer, format } = await speechGenerator.generateSpeech(introText);
+                this.cachedIntroBuffer = buffer;
+                this.cachedIntroFormat = format || 'mp3';
+                this.cachedIntroText = introText;
+            }
+
+            if (this.cachedIntroBuffer && this.cachedIntroBuffer.length > 0) {
+                this.hasPlayedIntro = true;
+                this.audioPlayer.enqueue(this.cachedIntroBuffer, {
+                    type: 'intro',
+                    format: this.cachedIntroFormat,
+                    text: this.cachedIntroText
+                });
+            }
         } catch (err) {
-            console.error('Error generating or playing introduction audio:', err.message);
+            console.error('[VOICE ERROR] Error generating or playing intro audio:', err.message);
         }
     }
 
@@ -295,10 +330,13 @@ class VoiceSessionManager {
     constructor() {
         /** @type {Map<string, VoiceSession>} */
         this.sessions = new Map();
+        /** @type {Map<string, Promise<VoiceSession>>} Concurrent join deduplication */
+        this._joiningPromises = new Map();
     }
 
     /**
      * Gets or creates a voice session for a guild.
+     * Prevents concurrent joining race conditions using an in-flight promise lock.
      *
      * @param {import('discord.js').Client} client
      * @param {import('discord.js').VoiceBasedChannel} voiceChannel
@@ -308,22 +346,39 @@ class VoiceSessionManager {
     async joinSession(client, voiceChannel, textChannel = null) {
         const guildId = voiceChannel.guild.id;
 
-        // If existing session exists in this guild
-        if (this.sessions.has(guildId)) {
-            const existing = this.sessions.get(guildId);
-            // If already in this channel and connected, return it
-            if (existing.voiceChannel.id === voiceChannel.id && existing.connectionManager.getStatus().isConnected) {
-                return existing;
-            }
-            // Otherwise destroy old session before starting new one
-            existing.destroy();
-            this.sessions.delete(guildId);
+        // If a join is already in flight for this guild, return existing pending join
+        if (this._joiningPromises.has(guildId)) {
+            console.log(`[VoiceSessionManager] Voice join already in progress for guild ${guildId}, awaiting existing attempt...`);
+            return await this._joiningPromises.get(guildId);
         }
 
-        const session = new VoiceSession(client, voiceChannel, textChannel, process.env.VOICE_MODE || 'wake-word');
-        await session.start();
-        this.sessions.set(guildId, session);
-        return session;
+        const joinPromise = (async () => {
+            try {
+                // If existing session exists in this guild
+                if (this.sessions.has(guildId)) {
+                    const existing = this.sessions.get(guildId);
+                    // If already in this channel and connected, return it
+                    if (existing.voiceChannel.id === voiceChannel.id && existing.connectionManager.getStatus().isConnected) {
+                        return existing;
+                    }
+                    // Otherwise destroy old session before starting new one
+                    try {
+                        existing.destroy();
+                    } catch (e) {}
+                    this.sessions.delete(guildId);
+                }
+
+                const session = new VoiceSession(client, voiceChannel, textChannel, process.env.VOICE_MODE || 'wake-word');
+                await session.start();
+                this.sessions.set(guildId, session);
+                return session;
+            } finally {
+                this._joiningPromises.delete(guildId);
+            }
+        })();
+
+        this._joiningPromises.set(guildId, joinPromise);
+        return await joinPromise;
     }
 
     /**

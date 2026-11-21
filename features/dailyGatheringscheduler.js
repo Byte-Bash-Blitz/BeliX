@@ -24,6 +24,7 @@ const VOICE_ROOM_ID = process.env['voiceroom-Common-hall'] || '13048481070953268
 const BELMONTS_ROLE_ID = '1307057022453153813';
 
 // Additional Server Configuration (Byte-Bash-Blitz / Other Server Workspace)
+const OTHER_GUILD_ID = process.env.OTHER_GUILD_ID || '1163002451746623528';
 const OTHER_CATEGORY_ID = process.env.OTHER_CATEGORY_ID || '1497643694214352989';
 const OTHER_VOICE_ROOM_ID = process.env.OTHER_VOICE_ROOM_ID || '1497644587974394087';
 const OTHER_TEXT_CHANNEL_ID = process.env.OTHER_TEXT_CHANNEL_ID || '1497644633390579914';
@@ -36,7 +37,7 @@ function isGatheringVoiceChannel(channel) {
     const chId = typeof channel === 'string' ? channel : channel.id;
     const guildId = channel.guild?.id || channel.guildId;
 
-    // Primary Belmonts server (1304848105975578634): trace member in all voice channels!
+    // Primary Belmonts server (1304848105975578634): track all voice channels!
     if (guildId === BELMONTS_GUILD_ID) {
         if (typeof channel === 'object') {
             return Boolean(channel.isVoiceBased?.() || channel.type === 2);
@@ -44,7 +45,7 @@ function isGatheringVoiceChannel(channel) {
         return true;
     }
 
-    // For another server: ONLY track the specific channel ID given by the user (1497644587974394087), not others!
+    // Byte-Bash-Blitz server: ONLY track the specific voice channel ID: 1497644587974394087
     return chId === OTHER_VOICE_ROOM_ID;
 }
 
@@ -85,17 +86,30 @@ const voiceActivityTracker = {
 function getAllTrackedVoiceChannels(client) {
     if (!client) return [];
     const channels = [];
+    const seenIds = new Set();
+
     try {
+        // 1. Belmonts guild: track all voice channels
         const belmonts = client.guilds.cache.get(BELMONTS_GUILD_ID);
         if (belmonts) {
             belmonts.channels.cache.forEach(ch => {
-                if (ch.isVoiceBased?.() || ch.type === 2) {
+                if ((ch.isVoiceBased?.() || ch.type === 2) && !seenIds.has(ch.id)) {
+                    seenIds.add(ch.id);
                     channels.push(ch);
                 }
             });
         }
-        const otherChannel = client.channels.cache.get(OTHER_VOICE_ROOM_ID);
-        if (otherChannel && (otherChannel.isVoiceBased?.() || otherChannel.type === 2)) {
+
+        // 2. Byte-Bash-Blitz server: ONLY track the specific voice channel ID: 1497644587974394087
+        let otherChannel = client.channels.cache.get(OTHER_VOICE_ROOM_ID);
+        if (!otherChannel && OTHER_GUILD_ID) {
+            const otherGuild = client.guilds.cache.get(OTHER_GUILD_ID);
+            if (otherGuild) {
+                otherChannel = otherGuild.channels.cache.get(OTHER_VOICE_ROOM_ID);
+            }
+        }
+        if (otherChannel && (otherChannel.isVoiceBased?.() || otherChannel.type === 2) && !seenIds.has(otherChannel.id)) {
+            seenIds.add(otherChannel.id);
             channels.push(otherChannel);
         }
     } catch (e) {
@@ -536,6 +550,64 @@ async function getFullClanRoster() {
 }
 
 /**
+ * Verifies if an attendee is an official Belmonts clan member.
+ * Strictly enforces: Only Belmonts members receive points (+10 pts) for 45+ min attendance.
+ * Other server members / guests receive 0 points.
+ */
+async function isBelmontsMember(client, userId, dbMember = null, clanRoster = null) {
+    if (!userId) return false;
+    const uIdStr = String(userId);
+
+    // 1. Check Belmonts Discord guild role
+    if (client) {
+        try {
+            const belmontsGuild = client.guilds.cache.get(BELMONTS_GUILD_ID);
+            if (belmontsGuild) {
+                let member = belmontsGuild.members.cache.get(uIdStr);
+                if (!member) {
+                    member = await belmontsGuild.members.fetch(uIdStr).catch(() => null);
+                }
+                if (member) {
+                    if (BELMONTS_ROLE_ID && member.roles.cache.has(BELMONTS_ROLE_ID)) {
+                        return true;
+                    }
+                    const hasClanRole = member.roles.cache.some(r => {
+                        const rn = r.name.toLowerCase();
+                        return rn.includes('belmont') || rn.includes('core') || rn.includes('captain') || rn.includes('basher') || rn.includes('member');
+                    });
+                    if (hasClanRole) return true;
+                }
+            }
+        } catch (e) {
+            // Continue to roster check
+        }
+    }
+
+    // 2. Check Belmonts clan profiles / roster (memberProfiles.json)
+    const roster = clanRoster || getClanProfilesSync();
+    if (Array.isArray(roster)) {
+        const inRoster = roster.some(r => 
+            (r.discordId && String(r.discordId) === uIdStr) ||
+            (r.id && String(r.id) === uIdStr)
+        );
+        if (inRoster) return true;
+    }
+
+    // 3. Check database member record
+    if (dbMember) {
+        const role = String(dbMember.role || dbMember.clan_role || '').toLowerCase();
+        if (role.includes('belmont') || role.includes('core') || role.includes('captain') || role.includes('mod') || role.includes('basher')) {
+            return true;
+        }
+        if (dbMember.members_discord_id && String(dbMember.members_discord_id) === uIdStr) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
  * Get comprehensive Always-On Meeting Voice Tracker data with Active and Non-Active member visibility
  */
 /**
@@ -650,6 +722,8 @@ async function getMeetingTrackerData(client = null, targetDate = null) {
             if (matchedRosterMember.displayName) matchedRosterKeys.add(matchedRosterMember.displayName.toLowerCase());
         }
 
+        const isBelmonts = Boolean(matchedRosterMember);
+
         activeMembers.push({
             userId,
             displayName: att.displayName || matchedRosterMember?.displayName || att.username || 'Member',
@@ -657,6 +731,7 @@ async function getMeetingTrackerData(client = null, targetDate = null) {
             avatar: att.avatar || null,
             isActive: isCurrentlyActive,
             isActiveMember: true,
+            isBelmonts,
             activityCategory: 'ACTIVE',
             status: isCurrentlyActive ? 'In Voice' : 'Joined',
             currentChannelName: isCurrentlyActive ? (att.currentChannelName || 'Voice Room') : (lastSession?.channelName || 'Voice Room'),
@@ -668,7 +743,7 @@ async function getMeetingTrackerData(client = null, targetDate = null) {
             currentSessionMinutes: isCurrentlyActive ? ongoingMinutes : (lastSession?.durationMinutes || 0),
             totalDurationMinutes,
             isEligible45,
-            points: isEligible45 ? 10 : 0,
+            points: (isEligible45 && isBelmonts) ? 10 : 0,
             sessions: allDaySessions,
             joinCount: allDaySessions.length,
             isRejoined: allDaySessions.length > 1,
@@ -979,9 +1054,9 @@ async function startMeetingTracking(client, gatheringDate, gatheringTime) {
                                 username: m.user.username,
                                 displayName: m.displayName || m.user.username,
                                 sessions: [],
-                                currentJoinAt: m.voice?.joinedAt || new Date(),
+                                currentJoinAt: startTime, // Official meeting tracking starts precisely from meeting start time (e.g. 8:30 PM)
                             });
-                            console.log(`✓ ${m.displayName} already in voice channel (${voiceChannel.name}) at gathering start`);
+                            console.log(`✓ [Meeting Tracker] ${m.displayName} already in voice (${voiceChannel.name} • ${voiceChannel.guild?.name || 'Voice'}) at gathering start (tracked starting ${startTime.toLocaleTimeString()})`);
                         }
                     });
                 }
@@ -1231,8 +1306,20 @@ async function endGatheringAndReport(client) {
                 total + Math.max(0, session.leftAt.getTime() - session.joinedAt.getTime())
             ), 0);
             const durationMinutes = Math.floor(durationMs / (1000 * 60));
-            const attendanceStatus = durationMinutes >= 45 ? 'PRESENT' : 'SHORT DURATION';
-            const pointsAwarded = attendanceStatus === 'PRESENT' ? 10 : 0;
+            const isQualified45 = durationMinutes >= 45;
+            const attendanceStatus = isQualified45 ? 'PRESENT' : 'SHORT DURATION';
+
+            let member = null;
+            let memberId = null;
+            try {
+                member = await getMember(userId, attendee.username, attendee.displayName);
+                memberId = member ? member.member_id : null;
+            } catch (mErr) {}
+
+            // Strictly enforce: Only Belmonts members receive points! Other server members / guests get 0 points.
+            const isBelmonts = await isBelmontsMember(client, userId, member);
+            const pointsAwarded = (isQualified45 && isBelmonts) ? 10 : 0;
+
             if (attendanceStatus === 'PRESENT') presentCount++;
             else shortDurationCount++;
 
@@ -1241,13 +1328,11 @@ async function endGatheringAndReport(client) {
                 displayName: attendee.displayName,
                 durationMinutes,
                 attendanceStatus,
+                isBelmonts,
                 pointsAwarded,
             });
 
             try {
-                const member = await getMember(userId, attendee.username, attendee.displayName);
-                const memberId = member ? member.member_id : null;
-
                 if (!memberId) {
                     console.warn(`Warning: Member ${userId} (${attendee.displayName}) not found in database, skipping attendance record`);
                     continue;
@@ -1269,7 +1354,9 @@ async function endGatheringAndReport(client) {
 
                 if (pointsAwarded > 0) {
                     const awarded = await awardMeetingPoints(gatheringSession.meetingId, memberId, pointsAwarded);
-                    if (awarded) console.log(`✓ Added ${pointsAwarded} points to ${attendee.displayName}`);
+                    if (awarded) console.log(`✓ Added ${pointsAwarded} points to Belmonts member ${attendee.displayName}`);
+                } else if (isQualified45 && !isBelmonts) {
+                    console.log(`ℹ Non-Belmonts attendee ${attendee.displayName} qualified for 45m, but points are restricted to Belmonts members only.`);
                 }
             } catch (error) {
                 console.error(`Error recording attendance for ${attendee.displayName}:`, error.message);
@@ -1294,7 +1381,10 @@ async function endGatheringAndReport(client) {
                 let attendanceText = ``;
                 chunk.forEach((record) => {
                     const statusIcon = record.attendanceStatus === 'PRESENT' ? '✅' : '⏳';
-                    attendanceText += `${statusIcon} **${record.displayName}** - ${record.durationMinutes}m (${record.attendanceStatus}) • +${record.pointsAwarded} points\n`;
+                    const pointText = record.isBelmonts
+                        ? `• +${record.pointsAwarded} pts`
+                        : `• (Guest / Non-Belmonts • 0 pts)`;
+                    attendanceText += `${statusIcon} **${record.displayName}** - ${record.durationMinutes}m (${record.attendanceStatus}) ${pointText}\n`;
                 });
 
                 const fieldName = i === 0 ? `📋 Attendance List` : `📋 Attendance List (cont'd)`;

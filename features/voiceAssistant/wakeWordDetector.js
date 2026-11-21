@@ -4,15 +4,22 @@
  * Handles Whisper phonetic variations (e.g., "blitz", "balik", "blinks", "well it's").
  */
 
-// Primary and phonetic variations of BeliX / BliX wake words
+// Primary and phonetic variations of BeliX / BliX wake words (English & Tamil script)
 const WAKE_WORD_PATTERNS = [
-    // Primary names
+    // Primary names (English)
     'blix',
     'belix',
     'bli x',
     'beli x',
     'b lix',
     'be lix',
+    // Primary names (Tamil script)
+    'பெலிக்ஸ்',
+    'பிலிக்ஸ்',
+    'ப்ளிக்ஸ்',
+    'பெளிக்ஸ்',
+    'பெலிக்ஸ',
+    'பிலிக்ஸ',
     // Conversational & brother wake phrases ("Hey bro", "Bro", etc.)
     'hey bro',
     'hi bro',
@@ -29,6 +36,15 @@ const WAKE_WORD_PATTERNS = [
     'bhai',
     'machan',
     'machi',
+    // Conversational wake phrases (Tamil script)
+    'ப்ரோ',
+    'பிரோ',
+    'ப்ரோவா',
+    'மச்சான்',
+    'மச்சி',
+    'தம்பி',
+    'பிக்பாஸ்',
+    'பிக் பாஸ்',
     // Whisper speech-to-text phonetic misinterpretations
     'blitz',      // Very common Whisper transcription for "Blix"
     'balik',      // Common Whisper transcription for "BeliX"
@@ -56,7 +72,7 @@ const WAKE_WORD_PATTERNS = [
     'alex'
 ];
 
-// Common greeting prefixes
+// Common greeting prefixes (English & Tamil)
 const PREFIXES = [
     'hey',
     'hi',
@@ -69,7 +85,12 @@ const PREFIXES = [
     'dai',
     'pa',
     'enna',
-    'aama'
+    'aama',
+    'ஹேய்',
+    'ஹலோ',
+    'ஹாய்',
+    'டேய்',
+    'என்னா'
 ];
 
 class WakeWordDetector {
@@ -79,8 +100,9 @@ class WakeWordDetector {
 
     /**
      * Normalizes text by removing punctuation and collapsing spaces.
+     * Preserves Latin letters, numbers, and Tamil Unicode characters.
      * e.g., "Okay, blitz." -> "okay blitz"
-     *       "well it's"     -> "well its"
+     *       "ஹேய், பெலிக்ஸ்!" -> "ஹேய் பெலிக்ஸ்"
      * @param {string} text
      * @returns {string}
      */
@@ -89,13 +111,14 @@ class WakeWordDetector {
         return text
             .toLowerCase()
             .replace(/['’]/g, '')                // Remove apostrophes ("it's" -> "its")
-            .replace(/[^a-z0-9\s]/g, ' ')        // Replace remaining punctuation with space
+            .replace(/[\p{P}\p{S}]/gu, ' ')      // Replace punctuation and symbols with space (preserves Tamil & Latin)
             .replace(/\s+/g, ' ')               // Collapse whitespace
             .trim();
     }
 
     /**
      * Checks if text contains any recognized wake word.
+     * Supports both Latin and Tamil script with Unicode-aware boundary matching.
      *
      * @param {string} text Spoken transcription
      * @returns {{ hasWakeWord: boolean, wakeWord: string|null, question: string }}
@@ -116,8 +139,9 @@ class WakeWordDetector {
 
         for (const word of sorted) {
             const escapedWord = word.replace(/\s+/g, '\\s*');
-            // Matches wake word with optional prefix (e.g. "okay blitz", "blitz", "hey balik")
-            const regex = new RegExp(`\\b(?:(?:${prefixGroup})\\s+)?${escapedWord}\\b`, 'i');
+            // Matches wake word with optional prefix (e.g. "okay blitz", "blitz", "ஹேய் பெலிக்ஸ்")
+            // Uses lookaround boundary (?:^|\\s+) and (?=\\s+|$) to support Unicode (Tamil) characters
+            const regex = new RegExp(`(?:^|\\s+)(?:(?:${prefixGroup})\\s+)?${escapedWord}(?=\\s+|$)`, 'iu');
 
             if (regex.test(normalized)) {
                 // Remove the matched wake word and prefix from the question

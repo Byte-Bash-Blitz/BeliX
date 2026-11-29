@@ -1264,179 +1264,71 @@ function downloadWeeklyReportCsv(rep) {
 
 function renderLeaderboardPage(lbData) {
   const list = lbData?.leaderboard || [];
-  const totalPoints = list.reduce((sum, m) => sum + (m.points || 0), 0);
-  const totalQualifiers = list.reduce((sum, m) => sum + (m.meetings_eligible_45 || 0), 0);
   const topMember = list[0] || null;
   const top3 = list.slice(0, 3);
 
   return `
-  <!-- Top 4 Summary Cards -->
-  <div class="metrics-grid-4">
-    <div class="glass-card metric-card">
-      <div class="metric-header">
-        <div class="metric-icon-bubble" style="background: rgba(251, 191, 36, 0.2); color: #fbbf24;">🪙</div>
-        <div class="metric-title">Total Points Distributed</div>
-      </div>
-      <div class="metric-body">
-        <div class="metric-number" style="color: #fbbf24;">${totalPoints.toLocaleString()} pts</div>
-        <span class="badge-stable">Supabase</span>
-      </div>
-      <div class="metric-sub-muted" style="margin-top: 6px;">Earned from 45m+ meetings & clan events</div>
-    </div>
-
-    <div class="glass-card metric-card">
-      <div class="metric-header">
-        <div class="metric-icon-bubble" style="background: rgba(239, 68, 68, 0.2); color: #f87171;">👑</div>
-        <div class="metric-title">Clan Champion (#1)</div>
-      </div>
-      <div class="metric-body">
-        <div class="metric-number" style="font-size: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-          ${escapeHtml(topMember?.display_name || topMember?.name || 'None')}
-        </div>
-        <span class="badge-production">${topMember?.points || 0} pts</span>
-      </div>
-      <div class="metric-sub-muted" style="margin-top: 6px;">Highest Belmonts points holder</div>
-    </div>
-
-    <div class="glass-card metric-card">
-      <div class="metric-header">
-        <div class="metric-icon-bubble icon-uptime">👥</div>
-        <div class="metric-title">Ranked Members</div>
-      </div>
-      <div class="metric-body">
-        <div class="metric-number">${list.length}</div>
-        <span class="badge-stable">Belmonts</span>
-      </div>
-      <div class="metric-sub-muted" style="margin-top: 6px;">Active members on the leaderboard</div>
-    </div>
-
-    <div class="glass-card metric-card">
-      <div class="metric-header">
-        <div class="metric-icon-bubble" style="background: rgba(34, 197, 94, 0.2); color: #22c55e;">🎯</div>
-        <div class="metric-title">45m+ Qualifications</div>
-      </div>
-      <div class="metric-body">
-        <div class="metric-number" style="color: #22c55e;">${totalQualifiers}</div>
-        <span class="badge-present">+10 pts each</span>
-      </div>
-      <div class="metric-sub-muted" style="margin-top: 6px;">Full 45-minute meeting sessions completed</div>
-    </div>
-  </div>
-
-  ${top3.length > 0 ? `
-  <!-- Top 3 Podium Visual Display -->
-  <div class="podium-section glass-card" style="margin-bottom: 24px; padding: 24px 20px;">
-    <div style="text-align: center; margin-bottom: 20px;">
-      <h3 style="font-size: 18px; font-weight: 800; color: #fff; letter-spacing: -0.3px;">🏆 Hall of Fame — Top Clan Performers</h3>
-      <p style="font-size: 12.5px; color: #94a3b8; margin-top: 4px;">Top Belmonts & Byte-Bash-Blitz members ranked by points and 45-minute meeting consistency</p>
-    </div>
-
-    <div class="podium-grid">
-      <!-- 2nd Place -->
-      ${top3[1] ? `
-      <div class="podium-card podium-silver">
-        <div class="podium-rank-badge silver">🥈 2nd</div>
-        ${top3[1].avatar ? `
-          <div class="podium-avatar-wrap silver">
-            <img src="${escapeHtml(top3[1].avatar)}" alt="${escapeHtml(top3[1].display_name || top3[1].name)}" class="podium-avatar-img" onerror="this.parentElement.innerHTML='<div class=\\'podium-avatar-fallback\\'>🥈</div>'">
-          </div>
-        ` : `<div class="podium-avatar-fallback">🥈</div>`}
-        <div class="podium-name">${escapeHtml(top3[1].display_name || top3[1].name)}</div>
-        <div class="podium-handle">@${escapeHtml(top3[1].discord_username || 'unlinked')}</div>
-        <div class="podium-points">${top3[1].points} <small>PTS</small></div>
-        <div class="podium-meta">
-          <span>🎯 ${top3[1].meetings_eligible_45} Quals</span>
-          <span>•</span>
-          <span>⏱️ ${top3[1].total_voice_minutes}m</span>
-        </div>
-      </div>` : `<div class="podium-card podium-placeholder"></div>`}
-
-      <!-- 1st Place (Champion) -->
-      ${top3[0] ? `
-      <div class="podium-card podium-gold champion">
-        <div class="podium-crown">👑</div>
-        <div class="podium-rank-badge gold">🥇 1st Place</div>
-        ${top3[0].avatar ? `
-          <div class="podium-avatar-wrap gold">
-            <img src="${escapeHtml(top3[0].avatar)}" alt="${escapeHtml(top3[0].display_name || top3[0].name)}" class="podium-avatar-img" onerror="this.parentElement.innerHTML='<div class=\\'podium-avatar-fallback\\'>🥇</div>'">
-          </div>
-        ` : `<div class="podium-avatar-fallback">🥇</div>`}
-        <div class="podium-name">${escapeHtml(top3[0].display_name || top3[0].name)}</div>
-        <div class="podium-handle">@${escapeHtml(top3[0].discord_username || 'unlinked')}</div>
-        <div class="podium-points">${top3[0].points} <small>PTS</small></div>
-        <div class="podium-meta">
-          <span>🎯 ${top3[0].meetings_eligible_45} Quals</span>
-          <span>•</span>
-          <span>⏱️ ${top3[0].total_voice_minutes}m</span>
-        </div>
-      </div>` : ''}
-
-      <!-- 3rd Place -->
-      ${top3[2] ? `
-      <div class="podium-card podium-bronze">
-        <div class="podium-rank-badge bronze">🥉 3rd</div>
-        ${top3[2].avatar ? `
-          <div class="podium-avatar-wrap bronze">
-            <img src="${escapeHtml(top3[2].avatar)}" alt="${escapeHtml(top3[2].display_name || top3[2].name)}" class="podium-avatar-img" onerror="this.parentElement.innerHTML='<div class=\\'podium-avatar-fallback\\'>🥉</div>'">
-          </div>
-        ` : `<div class="podium-avatar-fallback">🥉</div>`}
-        <div class="podium-name">${escapeHtml(top3[2].display_name || top3[2].name)}</div>
-        <div class="podium-handle">@${escapeHtml(top3[2].discord_username || 'unlinked')}</div>
-        <div class="podium-points">${top3[2].points} <small>PTS</small></div>
-        <div class="podium-meta">
-          <span>🎯 ${top3[2].meetings_eligible_45} Quals</span>
-          <span>•</span>
-          <span>⏱️ ${top3[2].total_voice_minutes}m</span>
-        </div>
-      </div>` : `<div class="podium-card podium-placeholder"></div>`}
-    </div>
-  </div>` : ''}
-
-  <!-- Leaderboard Table Section -->
-  <div class="glass-card">
-    <div class="filter-bar">
+  <!-- Minimal Header -->
+  <div class="glass-card" style="margin-bottom: 20px; padding: 20px 24px;">
+    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
       <div>
-        <h3 style="color: #fff; font-size: 16px; font-weight: 700; margin-bottom: 4px;">🏆 Complete Clan Leaderboard (${list.length})</h3>
-        <p style="color: #94a3b8; font-size: 12.5px;">Real-time standings synchronized with Supabase database.</p>
+        <h2 style="font-size: 20px; font-weight: 700; color: #fff; margin-bottom: 2px;">Clan Leaderboard</h2>
+        <span style="font-size: 13px; color: #94a3b8;">${list.length} ranked members${topMember ? ` · Champion: <strong style="color: #fbbf24;">${escapeHtml(topMember.display_name || topMember.name)}</strong>` : ''}</span>
       </div>
-
       <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
         <div class="segment-ctrl" id="lb-team-filter">
           <button class="seg-btn active" data-filter="all">All</button>
           <button class="seg-btn" data-filter="belmonts">Belmonts</button>
           <button class="seg-btn" data-filter="byte-bash">Byte-Bash-Blitz</button>
         </div>
-        <input type="text" id="lb-search" class="search-box" style="width: 240px;" placeholder="Search member...">
-        <button id="btn-refresh-leaderboard" class="btn-clean-action" title="Refresh Leaderboard Data">
+        <input type="text" id="lb-search" class="search-box" style="width: 200px;" placeholder="Search member...">
+        <button id="btn-refresh-leaderboard" class="btn-clean-action" title="Refresh">
           <span>🔄</span>
-          <span>Refresh</span>
         </button>
       </div>
     </div>
+  </div>
 
+  ${top3.length > 0 ? `
+  <!-- Compact Top 3 -->
+  <div class="podium-grid" style="margin-bottom: 20px;">
+    ${[1, 0, 2].map(i => {
+      const m = top3[i];
+      if (!m) return '<div></div>';
+      const medals = ['🥇', '🥈', '🥉'];
+      const isChamp = i === 0;
+      const borderColor = i === 0 ? 'rgba(251, 191, 36, 0.4)' : i === 1 ? 'rgba(203, 213, 225, 0.3)' : 'rgba(217, 119, 6, 0.3)';
+      return `
+      <div class="glass-card" style="text-align: center; padding: 20px 14px; border-color: ${borderColor};${isChamp ? ' box-shadow: 0 0 20px rgba(251, 191, 36, 0.12);' : ''}">
+        <div style="font-size: 28px; margin-bottom: 6px;">${medals[i]}</div>
+        ${m.avatar ? `<img src="${escapeHtml(m.avatar)}" class="member-avatar-mini-img" style="width: 48px; height: 48px; margin: 0 auto 8px;" onerror="this.style.display='none'">` : ''}
+        <div style="color: #fff; font-weight: 700; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(m.display_name || m.name)}</div>
+        <div style="color: #fbbf24; font-weight: 800; font-size: 18px; font-family: var(--font-mono); margin-top: 4px;">${m.points} <span style="font-size: 11px; color: #94a3b8;">pts</span></div>
+      </div>`;
+    }).join('')}
+  </div>` : ''}
+
+  <!-- Leaderboard Table -->
+  <div class="glass-card">
     <div class="table-wrap">
       ${list.length > 0 ? `
       <table class="data-table">
         <thead>
           <tr>
-            <th style="width: 75px; text-align: center;">Rank</th>
+            <th style="width: 60px; text-align: center;">Rank</th>
             <th>Member</th>
-            <th>Discord Handle</th>
-            <th>Team / Role</th>
-            <th style="text-align: right;">Total Points</th>
-            <th style="text-align: center;">45m+ Qualified</th>
-            <th style="text-align: center;">Meetings Attended</th>
-            <th style="text-align: right;">Total Voice Time</th>
+            <th style="text-align: right;">Points</th>
+            <th style="text-align: center;">45m+ Meets</th>
             <th style="text-align: center;">Consistency</th>
           </tr>
         </thead>
         <tbody id="lb-tbody">
           ${list.map(m => {
             let rankClass = 'rank-default';
-            let rankIcon = `#${m.rank}`;
-            if (m.rank === 1) { rankClass = 'rank-gold'; rankIcon = '🥇 #1'; }
-            else if (m.rank === 2) { rankClass = 'rank-silver'; rankIcon = '🥈 #2'; }
-            else if (m.rank === 3) { rankClass = 'rank-bronze'; rankIcon = '🥉 #3'; }
+            let rankIcon = '#' + m.rank;
+            if (m.rank === 1) { rankClass = 'rank-gold'; rankIcon = '🥇'; }
+            else if (m.rank === 2) { rankClass = 'rank-silver'; rankIcon = '🥈'; }
+            else if (m.rank === 3) { rankClass = 'rank-bronze'; rankIcon = '🥉'; }
 
             const teamLower = String(m.role || '').toLowerCase();
             const isByteBash = teamLower.includes('bash') || teamLower.includes('blitz');
@@ -1447,31 +1339,22 @@ function renderLeaderboardPage(lbData) {
                 <span class="rank-badge ${rankClass}">${rankIcon}</span>
               </td>
               <td>
-                <div style="display: flex; align-items: center; gap: 12px;">
+                <div style="display: flex; align-items: center; gap: 10px;">
                   ${m.avatar 
-                    ? `<img src="${escapeHtml(m.avatar)}" alt="${escapeHtml(m.display_name || m.name)}" class="member-avatar-mini-img" onerror="this.outerHTML='<div class=\\'member-avatar-mini\\'>${escapeHtml((m.display_name || m.name || 'M').charAt(0).toUpperCase())}</div>'">`
+                    ? `<img src="${escapeHtml(m.avatar)}" alt="" class="member-avatar-mini-img" onerror="this.outerHTML='<div class=\\'member-avatar-mini\\'>${escapeHtml((m.display_name || m.name || 'M').charAt(0).toUpperCase())}</div>'">`
                     : `<div class="member-avatar-mini">${escapeHtml((m.display_name || m.name || 'M').charAt(0).toUpperCase())}</div>`
                   }
                   <div>
-                    <strong style="color: #fff; font-size: 14px;">${escapeHtml(m.display_name || m.name || 'Member')}</strong>
+                    <div style="color: #fff; font-weight: 600; font-size: 13.5px;">${escapeHtml(m.display_name || m.name || 'Member')}</div>
+                    <div style="color: #64748b; font-size: 11.5px; font-family: var(--font-mono);">@${escapeHtml(m.discord_username || 'unlinked')}</div>
                   </div>
                 </div>
-              </td>
-              <td style="color: #38bdf8; font-family: var(--font-mono);">@${escapeHtml(m.discord_username || 'unlinked')}</td>
-              <td>
-                <span class="${isByteBash ? 'badge-basher' : 'badge-stable'}">${escapeHtml(m.role || 'Clan Member')}</span>
               </td>
               <td style="text-align: right;">
                 <span class="points-chip">${m.points} pts</span>
               </td>
-              <td style="text-align: center;">
-                <span class="badge-present">${m.meetings_eligible_45} meetings</span>
-              </td>
-              <td style="text-align: center; font-weight: 700; color: #fff;">
-                ${m.meetings_attended}
-              </td>
-              <td style="text-align: right; font-family: var(--font-mono); color: #38bdf8; font-weight: 600;">
-                ${m.total_voice_minutes}m
+              <td style="text-align: center; color: #94a3b8; font-size: 13px;">
+                ${m.meetings_eligible_45}
               </td>
               <td style="text-align: center;">
                 <span style="font-weight: 700; color: ${m.attendance_rate >= 75 ? '#22c55e' : (m.attendance_rate >= 40 ? '#f59e0b' : '#94a3b8')};">
@@ -1484,7 +1367,7 @@ function renderLeaderboardPage(lbData) {
       </table>
       ` : `
         <div class="empty-notice-box">
-          ℹ No leaderboard records found. Points are awarded automatically (+10 points) when members attend daily gatherings for at least 45 minutes.
+          No leaderboard data yet. Points are awarded when members attend 45-minute gatherings.
         </div>
       `}
     </div>

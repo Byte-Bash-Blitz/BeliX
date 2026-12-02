@@ -37,6 +37,28 @@ A comprehensive Discord bot designed to enhance community engagement with automa
 
 Apply [`database/attendance_45_minute_migration.sql`](database/attendance_45_minute_migration.sql) in the Supabase SQL editor before enabling attendance tracking. The migration is additive and preserves existing attendance records.
 
+### Community Gathering Tracker Setup
+
+Run [`database/community_gathering_migration.sql`](database/community_gathering_migration.sql) in the Supabase SQL editor. The tracker uses the existing environment values for all four clan voice channels, proposal/report channels, and organizer roles/users. It uses `COMMUNITY_GUILD_ID` for the community server, or the existing `OTHER_GUILD_ID` if that is the community server:
+
+```env
+COMMUNITY_GATHERING_TRACKER_ENABLED=true
+COMMUNITY_GUILD_ID=your-community-guild-id
+```
+
+The four clan keys are `AURA7F`, `BELMONTS`, `LUMINA`, and `SHADASTERIAADEPTI`. Each `/gathering` command includes a clan choice, and sessions and active member mappings are isolated by clan. The existing `CLAN_*_ORGANIZER_ROLE_IDS` and `CLAN_*_ORGANIZER_USER_IDS` values are treated as Captain Bash role/user IDs for command authorization (server administrators can also run commands). They do not identify all clan members. Only active rows in `community_clan_members` matching that clan's `clan_id` count for attendance; register each member by Discord User ID, for example:
+
+```sql
+insert into public.community_clan_members (discord_user_id, clan_id, clan_name, active)
+values
+  ('DISCORD_USER_ID', 'AURA7F', 'AURA7F', true),
+  ('ANOTHER_DISCORD_USER_ID', 'BELMONTS', 'BELMONTS', true);
+```
+
+Daily slot booking prompts (`8:00 PM`, `8:30 PM`, `9:00 PM`, or `Cancel Today`) are posted automatically to each clan's configured text channel (`CLAN_*_PROPOSAL_CHANNEL_ID`) at `COMMUNITY_PROMPT_HOUR:COMMUNITY_PROMPT_MINUTE` IST (default `19:00`, or manually via `/gathering slots`). Once a Captain Bash organizer confirms a slot, tracking starts automatically at that confirmed time, runs continuously for 1 hour, and posts the final meeting report (with per-member duration, rejoin count, and join/leave timestamps) to the clan's text channel (`CLAN_*_REPORT_CHANNEL_ID`). Clan members are matched from `community_clan_members` and their configured Discord clan role (`CLAN_*_ROLE_ID`).
+
+Use `/gathering status`, `/gathering members`, `/gathering attendance`, `/gathering config`, `/gathering start`, and `/gathering stop` in the configured community server, selecting the clan for each command. Commands require that clan's configured Captain Bash role/user ID or the Discord Administrator permission.
+
 ### 🖥️ BeliX Management Dashboard
 
 The existing Express server serves the management dashboard at:

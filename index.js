@@ -23,6 +23,7 @@ const { handleGatheringScheduler, getGatheringSnapshot, getMeetingTrackerData, r
 const { handleVoiceAssistant } = require('./features/voiceAssistant/voiceAssistant');
 const { groqVoice } = require('./features/voiceAssistant/groqVoice');
 const { getAllMembers, getAttendanceAnalytics, getWeeklyAttendanceReport, getLeaderboard, clearAllAttendanceData, clearOlderAttendanceData } = require('./database/db');
+const { CommunityGatheringManager } = require('./features/communityGathering/communityGatheringManager');
 // Express setup
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -68,6 +69,8 @@ const client = new Client({
     partials: [Partials.Channel, Partials.Message, Partials.Reaction],
 });
 
+const gatheringTracker = new CommunityGatheringManager(client);
+
 const discordToken = process.env.DISCORD_TOKEN || process.env.TOKEN;
 
 if (!discordToken) {
@@ -84,6 +87,8 @@ client.once('ready', async () => {
     botStatus.isOnline = true;
     botStatus.connectedAt = new Date().toISOString();
     recordDashboardEvent('bot', `Connected to Discord as ${client.user.tag}`);
+    await gatheringTracker.initialize();
+    gatheringTracker.startDailyScheduler();
 });
 
 // Intercept low-level Discord gateway debug events for voice packet verification
@@ -97,13 +102,20 @@ client.on('debug', (info) => {
 console.log('Setting up bot features...');
 handleWelcomeMessage(client);
 handleProgressUpdate(client);
-handleSlashCommands(client);
+handleSlashCommands(client, gatheringTracker);
 handleMemberSync(client);
 handleBirthdayAnnouncement(client);
 handleScheduledReminders(client);
 handleVibeCodeReport(client);
 handleGatheringScheduler(client);
 handleVoiceAssistant(client);
+client.on('voiceStateUpdate', async (oldState, newState) => {
+    try {
+        await gatheringTracker.handleVoiceStateUpdate(oldState, newState);
+    } catch (error) {
+        console.error('Community gathering voiceStateUpdate error:', error.message);
+    }
+});
 if (groqVoice.isConfigured()) {
     console.log(`✓ Groq AI configured (model: ${groqVoice.model})`);
 } else {

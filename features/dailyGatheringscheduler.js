@@ -934,16 +934,19 @@ async function postGatheringAnnouncement(client, gatheringTime, confirmedBy = nu
             console.log(`✓ Posted gathering announcement to common-hall (${COMMON_HALL_CHANNEL_ID}) at ${gatheringTime}`);
         }
 
-        // Also broadcast to other server workspace text channel
-        try {
-            const otherChannel = await getChannel(client, OTHER_TEXT_CHANNEL_ID);
-            if (otherChannel && otherChannel.isTextBased()) {
-                const otherMsg = `🎙️ **Daily Gathering Confirmed** | ⏰ **${gatheringTime}** | 📍 <#${OTHER_VOICE_ROOM_ID}>${confirmedText}`;
-                await otherChannel.send({ content: otherMsg });
-                console.log(`✓ Posted gathering announcement to other server channel (${OTHER_TEXT_CHANNEL_ID})`);
+        // Broadcast to Byte-Bash-Blitz Belmonts text channel only when communityGathering scheduler is not handling it
+        const communityTrackerHandlesClans = String(process.env.COMMUNITY_GATHERING_TRACKER_ENABLED || 'false').toLowerCase() === 'true';
+        if (!communityTrackerHandlesClans) {
+            try {
+                const otherChannel = await getChannel(client, OTHER_TEXT_CHANNEL_ID);
+                if (otherChannel && otherChannel.isTextBased()) {
+                    const otherMsg = `🎙️ **Daily Gathering Confirmed** | ⏰ **${gatheringTime}** | 📍 <#${OTHER_VOICE_ROOM_ID}>${confirmedText}`;
+                    await otherChannel.send({ content: otherMsg });
+                    console.log(`✓ Posted gathering announcement to other server channel (${OTHER_TEXT_CHANNEL_ID})`);
+                }
+            } catch (oErr) {
+                console.warn('Other server announcement notice:', oErr.message);
             }
-        } catch (oErr) {
-            console.warn('Other server announcement notice:', oErr.message);
         }
 
         return { success: true };
@@ -970,15 +973,18 @@ async function sendGatheringReminder(client, gatheringTime) {
             await tinkering.send({ content: message });
         }
 
-        // Also broadcast to other server workspace text channel
-        try {
-            const otherChannel = await getChannel(client, OTHER_TEXT_CHANNEL_ID);
-            if (otherChannel && otherChannel.isTextBased()) {
-                const otherMsg = `⏰ **Daily Gathering starts in 5 minutes!** | ⏰ **${gatheringTime}** | 📍 Join: <#${OTHER_VOICE_ROOM_ID}>`;
-                await otherChannel.send({ content: otherMsg });
+        // Broadcast to Byte-Bash-Blitz Belmonts text channel only when communityGathering scheduler is not handling it
+        const communityTrackerHandlesClans = String(process.env.COMMUNITY_GATHERING_TRACKER_ENABLED || 'false').toLowerCase() === 'true';
+        if (!communityTrackerHandlesClans) {
+            try {
+                const otherChannel = await getChannel(client, OTHER_TEXT_CHANNEL_ID);
+                if (otherChannel && otherChannel.isTextBased()) {
+                    const otherMsg = `⏰ **Daily Gathering starts in 5 minutes!** | ⏰ **${gatheringTime}** | 📍 Join: <#${OTHER_VOICE_ROOM_ID}>`;
+                    await otherChannel.send({ content: otherMsg });
+                }
+            } catch (oErr) {
+                console.warn('Other server reminder notice:', oErr.message);
             }
-        } catch (oErr) {
-            console.warn('Other server reminder notice:', oErr.message);
         }
 
         console.log(`✓ Sent 5-minute reminder for gathering at ${gatheringTime}`);
@@ -999,16 +1005,19 @@ async function sendGatheringLiveAnnouncement(client, gatheringTime) {
             console.log(`✓ Posted LIVE gathering announcement to common-hall (${COMMON_HALL_CHANNEL_ID}) at ${gatheringTime}`);
         }
 
-        // Also broadcast to other server workspace text channel
-        try {
-            const otherChannel = await getChannel(client, OTHER_TEXT_CHANNEL_ID);
-            if (otherChannel && otherChannel.isTextBased()) {
-                const otherMsg = `🔴 **Daily Gathering is LIVE NOW!** | ⏰ **Started:** ${gatheringTime} | 📍 Voice Room: <#${OTHER_VOICE_ROOM_ID}>`;
-                await otherChannel.send({ content: otherMsg });
-                console.log(`✓ Posted LIVE announcement to other server channel (${OTHER_TEXT_CHANNEL_ID})`);
+        // Broadcast to Byte-Bash-Blitz Belmonts text channel only when communityGathering scheduler is not handling it
+        const communityTrackerHandlesClans = String(process.env.COMMUNITY_GATHERING_TRACKER_ENABLED || 'false').toLowerCase() === 'true';
+        if (!communityTrackerHandlesClans) {
+            try {
+                const otherChannel = await getChannel(client, OTHER_TEXT_CHANNEL_ID);
+                if (otherChannel && otherChannel.isTextBased()) {
+                    const otherMsg = `🔴 **Daily Gathering is LIVE NOW!** | ⏰ **Started:** ${gatheringTime} | 📍 Voice Room: <#${OTHER_VOICE_ROOM_ID}>`;
+                    await otherChannel.send({ content: otherMsg });
+                    console.log(`✓ Posted LIVE announcement to other server channel (${OTHER_TEXT_CHANNEL_ID})`);
+                }
+            } catch (oErr) {
+                console.warn('Other server live announcement notice:', oErr.message);
             }
-        } catch (oErr) {
-            console.warn('Other server live announcement notice:', oErr.message);
         }
     } catch (error) {
         console.error(`Error sending live announcement:`, error.message);
@@ -1664,7 +1673,15 @@ function handleGatheringScheduler(client) {
                     gatheringSession.attendees.set(member.id, attendee);
                 });
             }
-            console.log(`✓ Recovered active gathering ${activeMeeting.meeting_id} from Supabase`);
+            const elapsedMs = Math.max(0, Date.now() - gatheringSession.startTime.getTime());
+            const remainingMs = Math.max(1000, MEETING_DURATION_MS - elapsedMs);
+            gatheringSession.endTimeout = setTimeout(() => {
+                endGatheringAndReport(client);
+            }, remainingMs);
+            if (typeof gatheringSession.endTimeout.unref === 'function') {
+                gatheringSession.endTimeout.unref();
+            }
+            console.log(`✓ Recovered active gathering ${activeMeeting.meeting_id} from Supabase (ends in ${Math.round(remainingMs / 1000 / 60)}m)`);
         }
     };
 

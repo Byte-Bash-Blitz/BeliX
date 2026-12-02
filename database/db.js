@@ -7,6 +7,14 @@ const supabaseAnonKey = process.env.SUPABASE_ANON_KEY;
 let supabase = null;
 let dbAvailable = false;
 
+function getSupabase() {
+    return supabase;
+}
+
+function isDatabaseAvailable() {
+    return dbAvailable;
+}
+
 if (supabaseUrl && supabaseAnonKey && !supabaseUrl.includes('your-supabase')) {
     try {
         supabase = createClient(supabaseUrl, supabaseAnonKey);
@@ -1895,6 +1903,8 @@ function getAllMemberKnowledge() {
 }
 
 module.exports = {
+    getSupabase,
+    isDatabaseAvailable,
     syncMember,
     getMember,
     getMemberByDiscordID,

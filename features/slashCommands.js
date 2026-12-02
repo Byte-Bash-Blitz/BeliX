@@ -5,6 +5,7 @@ const { getLeaderboard, getMember, getMemberByUsername, getMemberByDiscordID, ge
 const { getVoiceSlashCommands, handleVoiceInteraction } = require('./voiceAssistant/voiceAssistant');
 const { buildAttendanceAnalyticsEmbed } = require('./adminAnalytics');
 const { getAttendanceAnalytics } = require('../database/db');
+const { buildGatheringCommand, handleGatheringInteraction } = require('./communityGathering/gatheringCommands');
 const fs = require('fs');
 const path = require('path');
 
@@ -357,6 +358,7 @@ function buildCommands() {
             .setName('attendance-analytics')
             .setDescription('Show Common Hall attendance analytics (admin only).')
             .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+        buildGatheringCommand(),
         ...getVoiceSlashCommands()
     ].map(cmd => cmd.toJSON());
 }
@@ -380,7 +382,7 @@ async function registerCommandsForGuild(guild, commands) {
     }
 }
 
-function handleSlashCommands(client) {
+function handleSlashCommands(client, gatheringTracker = null) {
     client.once('ready', async () => {
         try {
             const commands = buildCommands();
@@ -438,6 +440,11 @@ function handleSlashCommands(client) {
                 const buttons = getLeaderboardButtons(newPage, totalPages);
 
                 return interaction.update({ embeds: [embed], components: [buttons] });
+            }
+
+            if (interaction.customId.startsWith('cg_')) {
+                if (!gatheringTracker) return;
+                return gatheringTracker.handleSlotInteraction(interaction);
             }
             
             // Handle questions pagination buttons
@@ -498,6 +505,13 @@ function handleSlashCommands(client) {
                 return interaction.editReply({ content: '❌ Attendance analytics are currently unavailable.' });
             }
             return interaction.editReply({ embeds: [buildAttendanceAnalyticsEmbed(analytics)] });
+        }
+
+        if (commandName === 'gathering') {
+            if (!gatheringTracker) {
+                return interaction.editReply({ content: '❌ Gathering tracker is unavailable.' });
+            }
+            return handleGatheringInteraction(interaction, gatheringTracker);
         }
         
         // Check if user is a basher

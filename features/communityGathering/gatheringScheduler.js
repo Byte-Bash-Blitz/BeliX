@@ -15,10 +15,60 @@ const REMINDER_LEAD_MS = 5 * 60 * 1000;
 const LATE_CONFIRM_GRACE_MS = 15 * 60 * 1000;
 
 const DEFAULT_SLOTS = [
+    { code: '1900', hour: 19, minute: 0, label: '7:00 PM' },
+    { code: '1930', hour: 19, minute: 30, label: '7:30 PM' },
     { code: '2000', hour: 20, minute: 0, label: '8:00 PM' },
     { code: '2030', hour: 20, minute: 30, label: '8:30 PM' },
-    { code: '2100', hour: 21, minute: 0, label: '9:00 PM' },
 ];
+
+/**
+ * Formats 24-hour (hour, minute) into a 12-hour slot button label (e.g. "11:18 PM").
+ */
+function formatSlotLabel(hour, minute) {
+    const period = hour >= 12 ? 'PM' : 'AM';
+    const hour12 = hour % 12 === 0 ? 12 : hour % 12;
+    return `${hour12}:${String(minute).padStart(2, '0')} ${period}`;
+}
+
+/**
+ * Parses a slot code ("2318") or time string ("11:18 PM", "23:18") into a slot definition.
+ */
+function parseSlotDefinition(input) {
+    const raw = String(input || '').trim();
+    if (!raw) return null;
+
+    const codeMatch = raw.match(/^(\d{2})(\d{2})$/);
+    if (codeMatch) {
+        const hour = Number(codeMatch[1]);
+        const minute = Number(codeMatch[2]);
+        if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+            return { code: `${String(hour).padStart(2, '0')}${String(minute).padStart(2, '0')}`, hour, minute, label: formatSlotLabel(hour, minute) };
+        }
+    }
+
+    const timeMatch = raw.match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+    if (!timeMatch) return null;
+
+    let hour = Number(timeMatch[1]);
+    const minute = timeMatch[2] ? Number(timeMatch[2]) : 0;
+    const period = timeMatch[3]?.toUpperCase() || null;
+
+    if (minute < 0 || minute > 59) return null;
+    if (period) {
+        if (hour < 1 || hour > 12) return null;
+        if (period === 'AM' && hour === 12) hour = 0;
+        if (period === 'PM' && hour !== 12) hour += 12;
+    } else if (hour < 0 || hour > 23) {
+        return null;
+    }
+
+    return {
+        code: `${String(hour).padStart(2, '0')}${String(minute).padStart(2, '0')}`,
+        hour,
+        minute,
+        label: formatSlotLabel(hour, minute),
+    };
+}
 
 /**
  * Checks whether a Discord interaction user is authorized to manage a clan's gathering.
@@ -69,7 +119,8 @@ function computeScheduledSlotWindow(hour, minute, now = new Date(), durationMs =
 /**
  * Builds the Discord embed + slot selection buttons for a single clan's text channel.
  */
-function buildSlotPromptPayload(tracker, now = new Date()) {
+function buildSlotPromptPayload(tracker, now = new Date(), customSlots = DEFAULT_SLOTS) {
+    const slots = Array.isArray(customSlots) && customSlots.length > 0 ? customSlots : DEFAULT_SLOTS;
     const config = tracker.config || tracker.getFallbackConfig();
     const clanDisplay = formatClanDisplayName(config.clanName, config.clanId);
     const dateLabel = formatISTDate(now);
@@ -88,7 +139,7 @@ function buildSlotPromptPayload(tracker, now = new Date()) {
         .setTimestamp(now);
 
     const row = new ActionRowBuilder().addComponents(
-        ...DEFAULT_SLOTS.map(slot => new ButtonBuilder()
+        ...slots.map(slot => new ButtonBuilder()
             .setCustomId(`cg_slot:${config.clanKey}:${slot.code}`)
             .setLabel(slot.label)
             .setStyle(ButtonStyle.Primary)),
@@ -114,9 +165,9 @@ class CommunityGatheringScheduler {
     }
 
     getPromptHourMinute() {
-        const hourRaw = this.options.promptHour ?? process.env.COMMUNITY_PROMPT_HOUR ?? process.env.MEETING_PROMPT_HOUR ?? 19;
-        const minuteRaw = this.options.promptMinute ?? process.env.COMMUNITY_PROMPT_MINUTE ?? process.env.MEETING_PROMPT_MINUTE ?? 0;
-        const hour = Number.isFinite(Number(hourRaw)) ? Number(hourRaw) : 19;
+        const hourRaw = this.options.promptHour ?? process.env.COMMUNITY_PROMPT_HOUR ?? 18;
+        const minuteRaw = this.options.promptMinute ?? process.env.COMMUNITY_PROMPT_MINUTE ?? 0;
+        const hour = Number.isFinite(Number(hourRaw)) ? Number(hourRaw) : 18;
         const minute = Number.isFinite(Number(minuteRaw)) ? Number(minuteRaw) : 0;
         return { hour, minute };
     }
@@ -150,7 +201,7 @@ class CommunityGatheringScheduler {
         return tracker.resolveChannelInGuild(guild, channelId);
     }
 
-    async sendSlotPromptForClan(clanKey) {
+    async sendSlotPromptForClan(clanKey, options = {}) {
         const tracker = this.manager.getTracker(clanKey);
         if (!tracker) return { ok: false, clanKey, error: 'Unknown clan' };
         if (!tracker.initialized) {
@@ -174,13 +225,13 @@ class CommunityGatheringScheduler {
             return { ok: false, clanKey, skipped: true, reason: `Channel ${targetChannelId} unavailable` };
         }
 
-        const payload = buildSlotPromptPayload(tracker);
+        const payload = buildSlotPromptPayload(tracker, new Date(), options.slots);
         const msg = await channel.send(payload);
         console.log(`✓ [Gathering:${config.clanKey}] Daily slot prompt sent to <#${targetChannelId}> (${msg?.id || 'ok'})`);
         return { ok: true, clanKey: config.clanKey, channelId: targetChannelId, messageId: msg?.id || null };
     }
 
-    async broadcastDailySlotPrompts(targetClanKey = null) {
+    async broadcastDailySlotPrompts(targetClanKey = null, options = {}) {
         const keys = targetClanKey
             ? [String(targetClanKey).toUpperCase()]
             : Array.from(this.manager.trackers.keys());
@@ -188,7 +239,7 @@ class CommunityGatheringScheduler {
         const results = [];
         for (const key of keys) {
             try {
-                results.push(await this.sendSlotPromptForClan(key));
+                results.push(await this.sendSlotPromptForClan(key, options));
             } catch (err) {
                 console.warn(`⚠ [Gathering:${key}] Failed sending slot prompt:`, err.message);
                 results.push({ ok: false, clanKey: key, error: err.message });
@@ -260,7 +311,7 @@ class CommunityGatheringScheduler {
             return { ok: false, error: `${formatClanDisplayName(config.clanName, config.clanId)} already has a LIVE meeting running (\`${tracker.activeSession.gatheringId}\`).` };
         }
 
-        const slotDef = DEFAULT_SLOTS.find(s => s.code === String(slotCode));
+        const slotDef = DEFAULT_SLOTS.find(s => s.code === String(slotCode)) || parseSlotDefinition(slotCode);
         if (!slotDef) return { ok: false, error: `Invalid time slot \`${slotCode}\`.` };
 
         const durationMs = options.durationMs ?? tracker.options?.maxDurationMs ?? ONE_HOUR_MS;
@@ -379,7 +430,10 @@ class CommunityGatheringScheduler {
             return false;
         }
 
-        await interaction.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => {});
+        const deferred = await interaction.deferReply({ flags: MessageFlags.Ephemeral }).then(() => true, () => false);
+        if (!deferred) {
+            return true;
+        }
 
         const parts = customId.split(':');
         const action = parts[0];
@@ -435,5 +489,7 @@ module.exports = {
     CommunityGatheringScheduler,
     buildSlotPromptPayload,
     computeScheduledSlotWindow,
+    formatSlotLabel,
+    parseSlotDefinition,
     isAuthorizedClanOrganizer,
 };

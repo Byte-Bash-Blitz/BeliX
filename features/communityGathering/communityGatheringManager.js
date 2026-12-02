@@ -24,8 +24,8 @@ class CommunityGatheringManager {
         this.scheduler.startDailySchedule();
     }
 
-    broadcastDailySlotPrompts(clanKey = null) {
-        return this.scheduler.broadcastDailySlotPrompts(clanKey);
+    broadcastDailySlotPrompts(clanKey = null, options = {}) {
+        return this.scheduler.broadcastDailySlotPrompts(clanKey, options);
     }
 
     handleSlotInteraction(interaction) {

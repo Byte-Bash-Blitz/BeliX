@@ -1,7 +1,7 @@
 const { SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits } = require('discord.js');
 const { COMMUNITY_CLAN_KEYS } = require('./communityGatheringManager');
 const { formatDuration, resolveMemberDisplayName, formatClanDisplayName } = require('./gatheringReport');
-const { isAuthorizedClanOrganizer } = require('./gatheringScheduler');
+const { isAuthorizedClanOrganizer, parseSlotDefinition } = require('./gatheringScheduler');
 
 function buildGatheringCommand() {
     const addClanOption = (command, required = true) => command.addStringOption(option => option
@@ -17,7 +17,11 @@ function buildGatheringCommand() {
         .addSubcommand(command => addClanOption(command.setName('members').setDescription('Show registered clan members currently in the gathering channel.')))
         .addSubcommand(command => addClanOption(command.setName('attendance').setDescription('Show live gathering attendance.')))
         .addSubcommand(command => addClanOption(command.setName('config').setDescription('Show gathering tracker configuration.')))
-        .addSubcommand(command => addClanOption(command.setName('slots').setDescription('Post today\'s time slot booking prompt in clan text channel(s).'), false))
+        .addSubcommand(command => addClanOption(command.setName('slots').setDescription('Post today\'s time slot booking prompt in clan text channel(s).'), false)
+            .addStringOption(option => option
+                .setName('time')
+                .setDescription('Optional custom IST time slot (e.g. "11:18 PM" or "23:18").')
+                .setRequired(false)))
         .addSubcommand(command => addClanOption(command.setName('start').setDescription('Manually start a gathering session.')))
         .addSubcommand(command => addClanOption(command.setName('stop').setDescription('Manually stop a gathering session.')));
 }
@@ -154,6 +158,16 @@ async function buildMembersEmbed(tracker) {
     return embed;
 }
 
+function resolveSlotBroadcastOptions(interaction) {
+    const timeInput = interaction.options.getString('time');
+    if (!timeInput) return { options: {} };
+    const customSlot = parseSlotDefinition(timeInput);
+    if (!customSlot) {
+        return { error: `❌ Invalid time format \`${timeInput}\`. Try e.g. \`11:18 PM\` or \`23:18\`.` };
+    }
+    return { options: { slots: [customSlot] } };
+}
+
 async function handleGatheringInteraction(interaction, gatheringManager) {
     const subcommand = interaction.options.getSubcommand();
     const clanKey = interaction.options.getString('clan');
@@ -163,7 +177,9 @@ async function handleGatheringInteraction(interaction, gatheringManager) {
         if (!isAdmin) {
             return interaction.editReply({ content: '❌ Administrator permission is required to send slot prompts to all clans at once (or choose a specific clan).' });
         }
-        const results = await gatheringManager.broadcastDailySlotPrompts(null);
+        const parsed = resolveSlotBroadcastOptions(interaction);
+        if (parsed.error) return interaction.editReply({ content: parsed.error });
+        const results = await gatheringManager.broadcastDailySlotPrompts(null, parsed.options);
         const lines = results.map(r => {
             const label = formatClanDisplayName(r.clanKey, r.clanKey);
             if (r.ok) return `• ✅ **${label}** ➔ <#${r.channelId}>`;
@@ -188,7 +204,9 @@ async function handleGatheringInteraction(interaction, gatheringManager) {
         return interaction.editReply({ content: '❌ A configured Captain Bash member/role or server administrator is required.' });
     }
     if (subcommand === 'slots') {
-        const results = await gatheringManager.broadcastDailySlotPrompts(config.clanKey);
+        const parsed = resolveSlotBroadcastOptions(interaction);
+        if (parsed.error) return interaction.editReply({ content: parsed.error });
+        const results = await gatheringManager.broadcastDailySlotPrompts(config.clanKey, parsed.options);
         const res = results[0];
         if (res?.ok) {
             return interaction.editReply({ content: `✅ Slot booking prompt sent to <#${res.channelId}> for **${formatClanDisplayName(config.clanName, config.clanId)}**.` });

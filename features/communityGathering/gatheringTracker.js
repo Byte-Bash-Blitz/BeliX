@@ -3,7 +3,8 @@ const { GatheringStorage } = require('./gatheringStorage');
 const { buildGatheringReportEmbed } = require('./gatheringReport');
 const { getSupabase, isDatabaseAvailable } = require('../../database/db');
 
-const DEFAULT_MAX_DURATION_MS = 60 * 60 * 1000; // 1 hour continuous meeting duration
+const DEFAULT_MAX_DURATION_MS = 60 * 60 * 1000; // 1 hour minimum continuous meeting window
+const DEFAULT_HARD_MAX_DURATION_MS = 4 * 60 * 60 * 1000; // 4 hour safety cap for AFK sessions
 
 function resolveDurationMs(optionValue, envVarName, fallbackMs) {
     const raw = optionValue !== undefined ? optionValue : process.env[envVarName];
@@ -69,28 +70,77 @@ class GatheringTracker {
         this._clearSessionTimers();
     }
 
-    _scheduleMaxDurationTimer() {
-        if (!this.activeSession || this._maxDurationTimer) return;
-        const maxMs = resolveDurationMs(
-            this.options.maxDurationMs,
+    getMinTrackingDurationMs() {
+        return resolveDurationMs(
+            this.options.minDurationMs ?? this.options.maxDurationMs,
             'COMMUNITY_GATHERING_MAX_DURATION_MS',
             DEFAULT_MAX_DURATION_MS
         );
+    }
+
+    getHardMaxDurationMs() {
+        return resolveDurationMs(
+            this.options.hardMaxDurationMs,
+            'COMMUNITY_GATHERING_HARD_MAX_DURATION_MS',
+            DEFAULT_HARD_MAX_DURATION_MS
+        );
+    }
+
+    getActiveInChannelCount() {
+        let count = 0;
+        for (const attendance of this.attendance.values()) {
+            if (attendance.currentVoiceStatus === 'in-channel') count++;
+        }
+        return count;
+    }
+
+    hasMinDurationElapsed(now = new Date()) {
+        if (!this.activeSession) return false;
+        const startMs = new Date(this.activeSession.startTime).getTime();
+        if (Number.isNaN(startMs)) return false;
+        return (now.getTime() - startMs) >= this.getMinTrackingDurationMs();
+    }
+
+    _scheduleMaxDurationTimer() {
+        if (!this.activeSession || this._maxDurationTimer) return;
+        const minMs = this.getMinTrackingDurationMs();
+        const hardMaxMs = Math.max(minMs, this.getHardMaxDurationMs());
         const startMs = new Date(this.activeSession.startTime).getTime();
         const elapsedMs = Number.isNaN(startMs) ? 0 : Math.max(0, Date.now() - startMs);
-        const rawRemaining = maxMs - elapsedMs;
-        // Defer past-due crash-recovery completion briefly so startup inspection finishes first.
+        const rawRemaining = minMs - elapsedMs;
+        // Defer past-due crash-recovery check briefly so startup inspection finishes first.
         const delayMs = rawRemaining > 0
             ? rawRemaining
-            : (maxMs >= 5000 ? 250 : 10);
+            : (minMs >= 5000 ? 250 : 10);
 
         this._maxDurationTimer = setTimeout(() => {
             this._maxDurationTimer = null;
             if (!this.activeSession) return;
-            console.log(`⏰ [Gathering:${this.clanKey}] 1-hour meeting window completed; finalizing attendance & sending report.`);
-            this.stop('completed').catch(err => {
-                console.warn(`⚠ [Gathering:${this.clanKey}] Auto-stop on max duration failed:`, err.message);
-            });
+            const inChannelCount = this.getActiveInChannelCount();
+            if (inChannelCount === 0) {
+                console.log(`⏰ [Gathering:${this.clanKey}] 1-hour minimum passed and voice channel is empty; finalizing attendance & sending report.`);
+                this.stop('completed').catch(err => {
+                    console.warn(`⚠ [Gathering:${this.clanKey}] Auto-stop on completion failed:`, err.message);
+                });
+                return;
+            }
+
+            console.log(`⏳ [Gathering:${this.clanKey}] 1-hour minimum reached with ${inChannelCount} member(s) still in voice; continuing until everyone leaves.`);
+            const currentElapsed = Number.isNaN(startMs) ? 0 : Math.max(0, Date.now() - startMs);
+            const hardRemaining = hardMaxMs - currentElapsed;
+            if (hardRemaining > 0) {
+                this._maxDurationTimer = setTimeout(() => {
+                    this._maxDurationTimer = null;
+                    if (!this.activeSession) return;
+                    console.log(`⏰ [Gathering:${this.clanKey}] Safety max duration reached; finalizing attendance & sending report.`);
+                    this.stop('completed').catch(err => {
+                        console.warn(`⚠ [Gathering:${this.clanKey}] Auto-stop on safety cap failed:`, err.message);
+                    });
+                }, hardRemaining);
+                if (typeof this._maxDurationTimer.unref === 'function') {
+                    this._maxDurationTimer.unref();
+                }
+            }
         }, delayMs);
         if (typeof this._maxDurationTimer.unref === 'function') {
             this._maxDurationTimer.unref();
@@ -430,6 +480,11 @@ class GatheringTracker {
         await this.storage.upsertAttendance(attendance);
         const switchInfo = toChannelId && toChannelId !== oldChannelId ? ` toChannel=${toChannelId}` : '';
         console.log(`✓ [Gathering:${this.clanKey}] leave: user=${this.formatMemberLabel(member)} channel=${oldChannelId}${switchInfo} totalSeconds=${attendance.totalAttendanceSeconds}`);
+
+        if (this.hasMinDurationElapsed(leftAt) && this.getActiveInChannelCount() === 0) {
+            console.log(`✓ [Gathering:${this.clanKey}] All members left after 1-hour minimum; auto-ending meeting & sending report.`);
+            await this._stop('completed');
+        }
     }
 
     handleVoiceStateUpdate(oldState, newState) {

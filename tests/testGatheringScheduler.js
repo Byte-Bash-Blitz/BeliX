@@ -282,6 +282,56 @@ async function runTests() {
         },
     }, () => true);
     assert.strictEqual(await cancelledStorage.getLatestCompletedSession('guild-1', 'AURA7F', null), null);
+
+    // Verify 1-hour minimum continues tracking while members remain, and auto-ends once everyone leaves.
+    {
+        const guildId = 'guild-auto-end';
+        const voiceId = 'vc-auto-end';
+        const member1 = { id: 'u-stay', guild: { id: guildId }, displayName: 'Stay Member', user: { id: 'u-stay', username: 'stay', bot: false } };
+        const fakeClient = {
+            guilds: {
+                cache: new Map([[guildId, {
+                    id: guildId,
+                    channels: { cache: new Map([[voiceId, { id: voiceId, members: new Map() }]]) },
+                }]]),
+            },
+        };
+        const memStorage = {
+            dbAvailable: () => false,
+            async getConfig(fallback) { return { ...fallback, enabled: true, guildId, voiceChannelId: voiceId }; },
+            async getClanMemberIds() { return new Set(['u-stay']); },
+            async getActiveSession() { return null; },
+            async createSession() {},
+            async updateSession() {},
+            async upsertAttendance() {},
+            async openInterval() {},
+            async closeInterval() {},
+        };
+        const autoTracker = new GatheringTracker(fakeClient, 'AURA7F', memStorage, {
+            minDurationMs: 50,
+            hardMaxDurationMs: 5000,
+        });
+        await autoTracker.initialize();
+        await autoTracker.startScheduledSession(new Date());
+        await autoTracker.handleVoiceStateUpdate(
+            { guild: { id: guildId }, channelId: null, member: member1 },
+            { guild: { id: guildId }, channelId: voiceId, member: member1 }
+        );
+
+        // Wait past the 50ms minimum duration while member1 is still in voice -> must stay LIVE.
+        await new Promise(r => setTimeout(r, 90));
+        assert(autoTracker.activeSession !== null, 'Session should stay live while member is still in voice after 1h minimum');
+
+        // Member1 leaves after minimum duration -> session must auto-complete immediately.
+        await autoTracker.handleVoiceStateUpdate(
+            { guild: { id: guildId }, channelId: voiceId, member: member1 },
+            { guild: { id: guildId }, channelId: null, member: member1 }
+        );
+        assert.strictEqual(autoTracker.activeSession, null, 'Session should auto-complete once last member leaves after minimum duration');
+        assert(autoTracker.lastCompletedSession !== null, 'lastCompletedSession should be recorded on auto-complete');
+        autoTracker.dispose();
+    }
+
     scheduler.dispose();
 
     console.log(`✓ Gathering scheduler and cancellation tests passed (${assertionCount}/${assertionCount} assertions)`);

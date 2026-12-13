@@ -3,10 +3,10 @@ const { EmbedBuilder } = require('discord.js');
 const IST_TIMEZONE = 'Asia/Kolkata';
 
 const CLAN_DISPLAY_NAMES = {
-    AURA7F: 'Aura 7F',
+    AURA7F: 'Aura7F',
     BELMONTS: 'Belmonts',
     LUMINA: 'Lumina',
-    SHADASTERIAADEPTI: 'Shadastria Adepti',
+    SHADASTERIAADEPTI: 'Shadasteriaadepti',
 };
 
 /**

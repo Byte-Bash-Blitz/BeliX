@@ -8,17 +8,20 @@ const {
 } = require('discord.js');
 const { getDelayUntilNextScheduledTime } = require('../../utils/timezoneUtils');
 const { formatClanDisplayName, formatISTTime, formatISTDate } = require('./gatheringReport');
+const crypto = require('crypto');
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const REMINDER_LEAD_MS = 5 * 60 * 1000;
 const LATE_CONFIRM_GRACE_MS = 15 * 60 * 1000;
+const MAX_TIMEOUT_MS = 0x7fffffff;
 
 const DEFAULT_SLOTS = [
     { code: '1900', hour: 19, minute: 0, label: '7:00 PM' },
     { code: '1930', hour: 19, minute: 30, label: '7:30 PM' },
     { code: '2000', hour: 20, minute: 0, label: '8:00 PM' },
     { code: '2030', hour: 20, minute: 30, label: '8:30 PM' },
+    { code: '2100', hour: 21, minute: 0, label: '9:00 PM' },
 ];
 
 /**
@@ -70,6 +73,49 @@ function parseSlotDefinition(input) {
     };
 }
 
+function getISTDateKey(date = new Date()) {
+    const shifted = new Date(date.getTime() + IST_OFFSET_MS);
+    return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${String(shifted.getUTCDate()).padStart(2, '0')}`;
+}
+
+function isValidISTDateKey(dateKey) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateKey || ''))) return false;
+    const [year, month, day] = dateKey.split('-').map(Number);
+    const date = new Date(Date.UTC(year, month - 1, day));
+    return date.getUTCFullYear() === year
+        && date.getUTCMonth() === month - 1
+        && date.getUTCDate() === day;
+}
+
+function getSlotStartTime(meetingDate, hour, minute) {
+    if (!isValidISTDateKey(meetingDate)) throw new Error('Meeting date must be a valid YYYY-MM-DD IST date.');
+    const [year, month, day] = meetingDate.split('-').map(Number);
+    return new Date(Date.UTC(year, month - 1, day, hour, minute, 0, 0) - IST_OFFSET_MS);
+}
+
+function setSafeTimeout(callback, delayMs) {
+    let remaining = Math.max(0, delayMs);
+    let timer = null;
+    const schedule = () => {
+        const delay = Math.min(remaining, MAX_TIMEOUT_MS);
+        timer = setTimeout(() => {
+            remaining -= delay;
+            if (remaining > 0) schedule();
+            else callback();
+        }, delay);
+        if (typeof timer.unref === 'function') timer.unref();
+    };
+    schedule();
+    return {
+        clear() {
+            if (timer) clearTimeout(timer);
+        },
+        unref() {
+            if (timer && typeof timer.unref === 'function') timer.unref();
+        },
+    };
+}
+
 /**
  * Checks whether a Discord interaction user is authorized to manage a clan's gathering.
  */
@@ -86,31 +132,15 @@ function isAuthorizedClanOrganizer(interaction, config) {
  * Computes the next scheduled UTC Date for a given IST hour:minute.
  * Uses today if upcoming or within a 15-minute grace window; otherwise schedules tomorrow.
  */
-function computeScheduledSlotWindow(hour, minute, now = new Date(), durationMs = ONE_HOUR_MS) {
-    const shifted = new Date(now.getTime() + IST_OFFSET_MS);
-    const todaySlotMs = Date.UTC(
-        shifted.getUTCFullYear(),
-        shifted.getUTCMonth(),
-        shifted.getUTCDate(),
-        hour,
-        minute,
-        0,
-        0
-    ) - IST_OFFSET_MS;
-
-    let startMs;
-    let delayMs;
-    if (todaySlotMs >= now.getTime()) {
-        startMs = todaySlotMs;
-        delayMs = todaySlotMs - now.getTime();
-    } else if ((now.getTime() - todaySlotMs) <= LATE_CONFIRM_GRACE_MS) {
-        startMs = now.getTime();
-        delayMs = 0;
-    } else {
-        startMs = todaySlotMs + 24 * 60 * 60 * 1000;
-        delayMs = startMs - now.getTime();
+function computeScheduledSlotWindow(hour, minute, now = new Date(), durationMs = ONE_HOUR_MS, meetingDate = null) {
+    const dateKey = meetingDate || getISTDateKey(now);
+    const slotMs = getSlotStartTime(dateKey, hour, minute).getTime();
+    const elapsedMs = now.getTime() - slotMs;
+    if (meetingDate && elapsedMs > LATE_CONFIRM_GRACE_MS) {
+        throw new Error('That meeting slot has already passed in Asia/Kolkata time.');
     }
-
+    const startMs = elapsedMs > 0 ? now.getTime() : slotMs;
+    const delayMs = Math.max(0, slotMs - now.getTime());
     const startTime = new Date(startMs);
     const endTime = new Date(startMs + durationMs);
     return { startTime, endTime, delayMs };
@@ -119,40 +149,58 @@ function computeScheduledSlotWindow(hour, minute, now = new Date(), durationMs =
 /**
  * Builds the Discord embed + slot selection buttons for a single clan's text channel.
  */
-function buildSlotPromptPayload(tracker, now = new Date(), customSlots = DEFAULT_SLOTS) {
-    const slots = Array.isArray(customSlots) && customSlots.length > 0 ? customSlots : DEFAULT_SLOTS;
+function buildSlotPromptPayload(tracker, now = new Date(), meetingDate = getISTDateKey(now), bookings = []) {
+    const slots = DEFAULT_SLOTS;
     const config = tracker.config || tracker.getFallbackConfig();
     const clanDisplay = formatClanDisplayName(config.clanName, config.clanId);
-    const dateLabel = formatISTDate(now);
+    const dateLabel = formatISTDate(getSlotStartTime(meetingDate, 0, 0));
     const mentionLine = config.roleId ? `<@&${config.roleId}> ` : '';
+    const latestBookings = new Map();
+    for (const booking of bookings) {
+        const code = String(booking.start_time || '').replace(':', '').slice(0, 4);
+        const previous = latestBookings.get(code);
+        if (!previous || String(booking.created_at || '') >= String(previous.created_at || '')) {
+            latestBookings.set(code, booking);
+        }
+    }
 
     const embed = new EmbedBuilder()
         .setColor('#3B82F6')
-        .setTitle(`📅 ${clanDisplay} — Daily Gathering Slot Booking (${dateLabel})`)
+        .setTitle(`📅 ${clanDisplay} — Gathering Slots (${dateLabel})`)
         .setDescription([
-            `Select today's gathering time slot for **${clanDisplay}** below.`,
+            `Select a meeting start time for **${clanDisplay}** on **${dateLabel}** below.`,
             config.voiceChannelId ? `🔊 **Voice Channel:** <#${config.voiceChannelId}>` : null,
-            `⏱️ **Tracking:** Starts at the confirmed slot time and tracks continuously for **1 hour**.`,
-            `📊 **Report:** Sent automatically to this channel after the 1-hour meeting completes.`,
+            `⏱️ **Tracking:** Starts at the selected time and tracks continuously for **1 hour**.`,
+            `📊 **Report:** Sent automatically after a completed meeting.`,
         ].filter(Boolean).join('\n'))
-        .setFooter({ text: `Click a time slot to confirm or Cancel Today • ${clanDisplay}` })
+        .setFooter({ text: `Times are Asia/Kolkata (IST) • ${clanDisplay}` })
         .setTimestamp(now);
 
-    const row = new ActionRowBuilder().addComponents(
-        ...slots.map(slot => new ButtonBuilder()
-            .setCustomId(`cg_slot:${config.clanKey}:${slot.code}`)
-            .setLabel(slot.label)
-            .setStyle(ButtonStyle.Primary)),
+    const slotRow = new ActionRowBuilder().addComponents(...slots.map(slot => {
+        const booking = latestBookings.get(slot.code);
+        const state = ({
+            booked: 'Booked',
+            confirmed: 'Confirmed',
+            completed: 'Completed',
+            cancelled: 'Cancelled',
+        })[booking?.status] || 'Available';
+        return new ButtonBuilder()
+            .setCustomId(`cg_slot:${config.clanKey}:${meetingDate}:${slot.code}`)
+            .setLabel(`${slot.label} · ${state}`)
+            .setStyle(booking?.status === 'confirmed' || booking?.status === 'booked' ? ButtonStyle.Secondary : ButtonStyle.Primary)
+            .setDisabled(booking?.status === 'confirmed' || booking?.status === 'booked');
+    }));
+    const cancelRow = new ActionRowBuilder().addComponents(
         new ButtonBuilder()
-            .setCustomId(`cg_cancel:${config.clanKey}`)
-            .setLabel('Cancel Today')
+            .setCustomId(`cg_cancel:${config.clanKey}:${meetingDate}`)
+            .setLabel(`Cancel ${dateLabel}`)
             .setStyle(ButtonStyle.Danger)
     );
 
     return {
-        content: `${mentionLine}🗳️ **${clanDisplay} Daily Gathering** — Book today's meeting slot:`,
+        content: `${mentionLine}🗳️ **${clanDisplay} Meeting Schedule** — Select a slot:`,
         embeds: [embed],
-        components: [row],
+        components: [slotRow, cancelRow],
     };
 }
 
@@ -161,7 +209,8 @@ class CommunityGatheringScheduler {
         this.manager = manager;
         this.options = options || {};
         this.dailyTimer = null;
-        this.clanSchedules = new Map(); // clanKey -> { reminderTimer, startTimer, startTime, endTime, confirmedBy }
+        this.clanSchedules = new Map();
+        this.localBookings = new Map();
     }
 
     getPromptHourMinute() {
@@ -172,13 +221,23 @@ class CommunityGatheringScheduler {
         return { hour, minute };
     }
 
-    clearClanScheduleTimers(clanKey) {
-        const key = String(clanKey || '').toUpperCase();
-        const entry = this.clanSchedules.get(key);
+    clearScheduleTimer(scheduleKey) {
+        const entry = this.clanSchedules.get(scheduleKey);
         if (!entry) return;
         if (entry.reminderTimer) clearTimeout(entry.reminderTimer);
-        if (entry.startTimer) clearTimeout(entry.startTimer);
-        this.clanSchedules.delete(key);
+        if (entry.startTimer?.clear) entry.startTimer.clear();
+        else if (entry.startTimer) clearTimeout(entry.startTimer);
+        if (entry.completionTimer) clearTimeout(entry.completionTimer);
+        this.clanSchedules.delete(scheduleKey);
+    }
+
+    clearClanScheduleTimers(clanKey, meetingDate = null) {
+        const prefix = `${String(clanKey || '').toUpperCase()}:`;
+        for (const scheduleKey of this.clanSchedules.keys()) {
+            if (scheduleKey.startsWith(prefix) && (!meetingDate || scheduleKey.startsWith(`${prefix}${meetingDate}:`))) {
+                this.clearScheduleTimer(scheduleKey);
+            }
+        }
     }
 
     dispose() {
@@ -186,8 +245,8 @@ class CommunityGatheringScheduler {
             clearTimeout(this.dailyTimer);
             this.dailyTimer = null;
         }
-        for (const clanKey of Array.from(this.clanSchedules.keys())) {
-            this.clearClanScheduleTimers(clanKey);
+        for (const scheduleKey of Array.from(this.clanSchedules.keys())) {
+            this.clearScheduleTimer(scheduleKey);
         }
     }
 
@@ -225,10 +284,57 @@ class CommunityGatheringScheduler {
             return { ok: false, clanKey, skipped: true, reason: `Channel ${targetChannelId} unavailable` };
         }
 
-        const payload = buildSlotPromptPayload(tracker, new Date(), options.slots);
+        const meetingDate = options.meetingDate || getISTDateKey(new Date());
+        if (!isValidISTDateKey(meetingDate)) {
+            return { ok: false, clanKey, error: 'Meeting date must be a valid YYYY-MM-DD IST date.' };
+        }
+        let bookings = [];
+        if (tracker.storage?.getSlotBookings) {
+            bookings = await tracker.storage.getSlotBookings(config.guildId, config.clanId, meetingDate);
+        }
+        bookings = this.mergeLocalBookings(config.clanKey, meetingDate, bookings);
+        const payload = buildSlotPromptPayload(tracker, new Date(), meetingDate, bookings);
         const msg = await channel.send(payload);
         console.log(`✓ [Gathering:${config.clanKey}] Daily slot prompt sent to <#${targetChannelId}> (${msg?.id || 'ok'})`);
         return { ok: true, clanKey: config.clanKey, channelId: targetChannelId, messageId: msg?.id || null };
+    }
+
+    localBookingKey(clanKey, meetingDate, slotCode) {
+        return `${String(clanKey || '').toUpperCase()}:${meetingDate}:${slotCode}`;
+    }
+
+    mergeLocalBookings(clanKey, meetingDate, bookings = []) {
+        const merged = new Map((bookings || []).map(booking => [booking.booking_id || booking.bookingId, booking]));
+        for (const booking of this.localBookings.values()) {
+            if (booking.clanKey === String(clanKey || '').toUpperCase() && booking.meetingDate === meetingDate) {
+                merged.set(booking.bookingId, booking);
+            }
+        }
+        return Array.from(merged.values());
+    }
+
+    async restoreConfirmedBookings() {
+        const fromDate = getISTDateKey(new Date());
+        for (const tracker of this.manager.trackers.values()) {
+            if (!tracker.initialized) await tracker.initialize();
+            const config = tracker.config || tracker.getFallbackConfig();
+            if (!config.enabled || !tracker.storage?.getUpcomingSlotBookings) continue;
+            const bookings = await tracker.storage.getUpcomingSlotBookings(config.guildId, config.clanId, fromDate);
+            for (const booking of bookings) {
+                const slotCode = String(booking.start_time || '').replace(':', '').slice(0, 4);
+                const slot = DEFAULT_SLOTS.find(candidate => candidate.code === slotCode);
+                if (!slot || booking.status !== 'confirmed') continue;
+                if (getSlotStartTime(booking.meeting_date, slot.hour, slot.minute).getTime() < Date.now() - LATE_CONFIRM_GRACE_MS) {
+                    continue;
+                }
+                await this.scheduleConfirmedSlot(tracker, slot, {
+                    meetingDate: booking.meeting_date,
+                    confirmedBy: booking.confirmed_by,
+                    startTime: getSlotStartTime(booking.meeting_date, slot.hour, slot.minute),
+                    bookingId: booking.booking_id,
+                }, false);
+            }
+        }
     }
 
     async broadcastDailySlotPrompts(targetClanKey = null, options = {}) {
@@ -261,7 +367,7 @@ class CommunityGatheringScheduler {
             const minutesUntil = Math.floor((delayMs % (1000 * 60 * 60)) / (1000 * 60));
 
             console.log(
-                `📅 [CommunityGathering] Next 4-clan daily slot booking prompt in ${hoursUntil}h ${minutesUntil}m `
+                `📅 [CommunityGathering] Next 4-clan daily slot schedule in ${hoursUntil}h ${minutesUntil}m `
                 + `(${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} IST)`
             );
 
@@ -277,64 +383,51 @@ class CommunityGatheringScheduler {
             }
         };
 
+        this.restoreConfirmedBookings().catch(error => {
+            console.error('[CommunityGathering] Failed restoring confirmed slot bookings:', error.message);
+        });
         scheduleNext();
     }
 
-    async disablePromptButtons(interaction, footerNote) {
+    async refreshPromptMessage(interaction, tracker, meetingDate) {
         try {
             if (!interaction.message?.components?.length) return;
-            const disabledRows = interaction.message.components.map(comp => {
-                const row = ActionRowBuilder.from(comp);
-                row.components.forEach(btn => btn.setDisabled(true));
-                return row;
-            });
-            const editPayload = { components: disabledRows };
-            if (footerNote && interaction.message.embeds?.length > 0) {
-                const updatedEmbed = EmbedBuilder.from(interaction.message.embeds[0]).setFooter({ text: footerNote });
-                editPayload.embeds = [updatedEmbed];
-            }
-            await interaction.message.edit(editPayload);
-        } catch (err) {
-            // Non-fatal if original message was deleted or lacks edit permission.
+            const config = tracker.config || tracker.getFallbackConfig();
+            const persisted = tracker.storage?.getSlotBookings
+                ? await tracker.storage.getSlotBookings(config.guildId, config.clanId, meetingDate)
+                : [];
+            const bookings = this.mergeLocalBookings(config.clanKey, meetingDate, persisted);
+            const payload = buildSlotPromptPayload(tracker, new Date(), meetingDate, bookings);
+            await interaction.message.edit({ embeds: payload.embeds, components: payload.components });
+        } catch (error) {
+            console.warn(`[Gathering:${tracker.clanKey}] Failed updating slot prompt:`, error.message);
         }
     }
 
-    async confirmSlot(clanKey, slotCode, confirmedBy, options = {}) {
-        const tracker = this.manager.getTracker(clanKey);
-        if (!tracker) return { ok: false, error: 'Unknown clan tracker.' };
-        if (!tracker.initialized) await tracker.initialize();
-        else await tracker.refreshConfig();
-
+    async scheduleConfirmedSlot(tracker, slotDef, booking, notify = true) {
         const config = tracker.config || tracker.getFallbackConfig();
-        if (!config.enabled) return { ok: false, error: `${config.clanName} tracker is disabled.` };
-        if (tracker.activeSession) {
-            return { ok: false, error: `${formatClanDisplayName(config.clanName, config.clanId)} already has a LIVE meeting running (\`${tracker.activeSession.gatheringId}\`).` };
-        }
-
-        const slotDef = DEFAULT_SLOTS.find(s => s.code === String(slotCode)) || parseSlotDefinition(slotCode);
-        if (!slotDef) return { ok: false, error: `Invalid time slot \`${slotCode}\`.` };
-
-        const durationMs = options.durationMs ?? tracker.options?.maxDurationMs ?? ONE_HOUR_MS;
+        const { meetingDate, confirmedBy, bookingId } = booking;
         const { startTime, endTime, delayMs } = computeScheduledSlotWindow(
             slotDef.hour,
             slotDef.minute,
-            options.now || new Date(),
-            durationMs
+            new Date(),
+            tracker.options?.maxDurationMs ?? ONE_HOUR_MS,
+            meetingDate
         );
-
-        this.clearClanScheduleTimers(config.clanKey);
+        const scheduleKey = this.localBookingKey(config.clanKey, meetingDate, slotDef.code);
+        if (this.clanSchedules.has(scheduleKey)) return this.clanSchedules.get(scheduleKey);
 
         const clanDisplay = formatClanDisplayName(config.clanName, config.clanId);
         const targetChannelId = config.proposalChannelId || config.reportChannelId;
         const channel = await this.resolveClanTextChannel(tracker, targetChannelId);
         const mention = config.roleId ? `<@&${config.roleId}> ` : '';
         const windowLabel = `${formatISTTime(startTime)} – ${formatISTTime(endTime)} IST`;
-        const dateLabel = formatISTDate(startTime);
+        const dateLabel = formatISTDate(getSlotStartTime(meetingDate, slotDef.hour, slotDef.minute));
 
-        if (channel && typeof channel.send === 'function') {
+        if (notify && channel && typeof channel.send === 'function') {
             await channel.send({
                 content: `${mention}✅ **${clanDisplay} Gathering Confirmed** | 📅 **${dateLabel}** | ⏰ **${windowLabel}** | 📍 <#${config.voiceChannelId}> • Confirmed by **${confirmedBy}**`,
-            }).catch(err => console.warn(`[Gathering:${config.clanKey}] Confirm message failed:`, err.message));
+            }).catch(error => console.warn(`[Gathering:${config.clanKey}] Confirm message failed:`, error.message));
         }
 
         const entry = {
@@ -343,7 +436,9 @@ class CommunityGatheringScheduler {
             startTime,
             endTime,
             confirmedBy,
+            bookingId,
         };
+        this.clanSchedules.set(scheduleKey, entry);
 
         const reminderDelayMs = delayMs - REMINDER_LEAD_MS;
         if (reminderDelayMs > 0) {
@@ -361,54 +456,159 @@ class CommunityGatheringScheduler {
 
         const startMeetingNow = async () => {
             entry.startTimer = null;
-            this.clanSchedules.delete(config.clanKey);
-
+            if (entry.reminderTimer) {
+                clearTimeout(entry.reminderTimer);
+                entry.reminderTimer = null;
+            }
             const ch = await this.resolveClanTextChannel(tracker, targetChannelId);
             if (ch && typeof ch.send === 'function') {
                 await ch.send({
                     content: `${mention}🔴 **${clanDisplay} Gathering is LIVE NOW!** | ⏰ **${windowLabel}** | 📍 Voice Room: <#${config.voiceChannelId}>`,
                 }).catch(() => {});
             }
-
-            await tracker.startScheduledSession(startTime);
+            const session = await tracker.startScheduledSession(startTime, bookingId);
+            entry.gatheringId = session?.gatheringId || null;
+            entry.completionTimer = setTimeout(() => {
+                const localBooking = this.localBookings.get(scheduleKey);
+                if (localBooking?.status === 'confirmed') {
+                    localBooking.status = 'completed';
+                    this.localBookings.set(scheduleKey, localBooking);
+                }
+                this.clearScheduleTimer(scheduleKey);
+            }, endTime.getTime() - startTime.getTime());
+            if (typeof entry.completionTimer.unref === 'function') entry.completionTimer.unref();
             console.log(`✓ [Gathering:${config.clanKey}] Scheduled meeting started (${windowLabel}); 1-hour continuous tracking active.`);
         };
 
         if (delayMs > 0) {
-            entry.startTimer = setTimeout(() => {
-                startMeetingNow().catch(err => {
-                    console.error(`[Gathering:${config.clanKey}] Failed starting scheduled session:`, err.message);
+            entry.startTimer = setSafeTimeout(() => {
+                startMeetingNow().catch(error => {
+                    console.error(`[Gathering:${config.clanKey}] Failed starting scheduled session:`, error.message);
                 });
             }, delayMs);
-            if (typeof entry.startTimer.unref === 'function') entry.startTimer.unref();
-            this.clanSchedules.set(config.clanKey, entry);
         } else {
             await startMeetingNow();
         }
-
-        return {
-            ok: true,
-            clanKey: config.clanKey,
-            clanDisplay,
-            channelId: targetChannelId,
-            startTime,
-            endTime,
-            delayMs,
-            windowLabel,
-            dateLabel,
-        };
+        return entry;
     }
 
-    async cancelSlot(clanKey, cancelledBy) {
+    async confirmSlot(clanKey, slotCode, confirmedBy, options = {}) {
+        const tracker = this.manager.getTracker(clanKey);
+        if (!tracker) return { ok: false, error: 'Unknown clan tracker.' };
+        if (!tracker.initialized) await tracker.initialize();
+        else await tracker.refreshConfig();
+
+        const config = tracker.config || tracker.getFallbackConfig();
+        if (!config.enabled) return { ok: false, error: `${config.clanName} tracker is disabled.` };
+        if (tracker.activeSession) {
+            return { ok: false, error: `${formatClanDisplayName(config.clanName, config.clanId)} already has a LIVE meeting running (\`${tracker.activeSession.gatheringId}\`).` };
+        }
+
+        const slotDef = DEFAULT_SLOTS.find(s => s.code === String(slotCode));
+        if (!slotDef) return { ok: false, error: `Invalid time slot \`${slotCode}\`.` };
+
+        const meetingDate = options.meetingDate || getISTDateKey(options.now || new Date());
+        if (!isValidISTDateKey(meetingDate)) {
+            return { ok: false, error: 'Meeting date must be a valid YYYY-MM-DD IST date.' };
+        }
+        const scheduleKey = this.localBookingKey(config.clanKey, meetingDate, slotDef.code);
+        if (this.localBookings.get(scheduleKey)?.status === 'confirmed') {
+            return { ok: false, error: 'This clan already has an active booking for that date and time.' };
+        }
+        let startTime;
+        try {
+            ({ startTime } = computeScheduledSlotWindow(
+                slotDef.hour,
+                slotDef.minute,
+                options.now || new Date(),
+                tracker.options?.maxDurationMs ?? ONE_HOUR_MS,
+                meetingDate
+            ));
+        } catch (error) {
+            return { ok: false, error: error.message };
+        }
+
+        const persistedBookings = tracker.storage?.getSlotBookings
+            ? await tracker.storage.getSlotBookings(config.guildId, config.clanId, meetingDate)
+            : [];
+        const activeBookings = this.mergeLocalBookings(config.clanKey, meetingDate, persistedBookings)
+            .filter(booking => ['booked', 'confirmed'].includes(booking.status));
+        const durationMs = tracker.options?.maxDurationMs ?? ONE_HOUR_MS;
+        const hasOverlappingBooking = activeBookings.some(booking => {
+            const existingCode = String(booking.start_time || '').replace(':', '').slice(0, 4);
+            const existingSlot = DEFAULT_SLOTS.find(candidate => candidate.code === existingCode);
+            return existingSlot
+                && Math.abs(
+                    getSlotStartTime(meetingDate, existingSlot.hour, existingSlot.minute).getTime()
+                    - getSlotStartTime(meetingDate, slotDef.hour, slotDef.minute).getTime()
+                ) < durationMs;
+        });
+        if (hasOverlappingBooking) {
+            return { ok: false, error: 'This clan already has an active booking for that date and overlapping meeting time.' };
+        }
+
+        const bookingId = crypto.randomBytes(16).toString('hex');
+        const booking = {
+            bookingId,
+            communityServerId: config.guildId,
+            clanId: config.clanId,
+            clanName: config.clanName,
+            clanKey: config.clanKey,
+            meetingDate,
+            start_time: `${String(slotDef.hour).padStart(2, '0')}:${String(slotDef.minute).padStart(2, '0')}:00`,
+            confirmedBy,
+            status: 'confirmed',
+        };
+        try {
+            if (tracker.storage?.createSlotBooking) {
+                const stored = await tracker.storage.createSlotBooking(booking);
+                if (stored) booking.bookingId = stored.booking_id;
+            }
+        } catch (error) {
+            if (error.code === '23505') {
+                return { ok: false, error: 'This clan already has an active booking for that date and time.' };
+            }
+            throw error;
+        }
+        this.localBookings.set(scheduleKey, booking);
+
+        const entry = await this.scheduleConfirmedSlot(tracker, slotDef, booking, true);
+        const dateLabel = formatISTDate(getSlotStartTime(meetingDate, slotDef.hour, slotDef.minute));
+        const windowLabel = `${formatISTTime(entry.startTime)} – ${formatISTTime(entry.endTime)} IST`;
+        return { ok: true, clanKey: config.clanKey, clanDisplay: formatClanDisplayName(config.clanName, config.clanId), startTime: entry.startTime, endTime: entry.endTime, delayMs: entry.startTime.getTime() - Date.now(), windowLabel, dateLabel };
+    }
+
+    async cancelSlot(clanKey, cancelledBy, meetingDate = getISTDateKey(new Date())) {
         const tracker = this.manager.getTracker(clanKey);
         if (!tracker) return { ok: false, error: 'Unknown clan tracker.' };
         if (!tracker.initialized) await tracker.initialize();
 
         const config = tracker.config || tracker.getFallbackConfig();
-        this.clearClanScheduleTimers(config.clanKey);
+        if (!isValidISTDateKey(meetingDate)) {
+            return { ok: false, error: 'Meeting date must be a valid YYYY-MM-DD IST date.' };
+        }
+        let cancelledBookings = [];
+        if (tracker.storage?.cancelSlotBookings) {
+            cancelledBookings = await tracker.storage.cancelSlotBookings(
+                config.guildId,
+                config.clanId,
+                meetingDate,
+                cancelledBy,
+                new Date()
+            );
+        }
+        for (const [key, booking] of this.localBookings.entries()) {
+            if (booking.clanKey === config.clanKey && booking.meetingDate === meetingDate && booking.status === 'confirmed') {
+                booking.status = 'cancelled';
+                booking.cancelledBy = cancelledBy;
+                booking.cancelledAt = new Date().toISOString();
+                this.localBookings.set(key, booking);
+            }
+        }
+        this.clearClanScheduleTimers(config.clanKey, meetingDate);
 
-        if (tracker.activeSession) {
-            await tracker.stop('interrupted');
+        if (tracker.activeSession && getISTDateKey(tracker.activeSession.startTime) === meetingDate) {
+            await tracker.stop('cancelled', { cancelledBy });
         }
 
         const clanDisplay = formatClanDisplayName(config.clanName, config.clanId);
@@ -417,11 +617,11 @@ class CommunityGatheringScheduler {
         const mention = config.roleId ? `<@&${config.roleId}> ` : '';
         if (channel && typeof channel.send === 'function') {
             await channel.send({
-                content: `${mention}❌ **${clanDisplay} Gathering Cancelled** | Cancelled by **${cancelledBy}**`,
+                content: `${mention}❌ **${clanDisplay} Gathering Cancelled** | 📅 **${formatISTDate(getSlotStartTime(meetingDate, 0, 0))}** | Cancelled by **${cancelledBy}**`,
             }).catch(() => {});
         }
 
-        return { ok: true, clanKey: config.clanKey, clanDisplay, channelId: targetChannelId };
+        return { ok: true, clanKey: config.clanKey, clanDisplay, channelId: targetChannelId, meetingDate, cancelledBookings };
     }
 
     async handleSlotInteraction(interaction) {
@@ -451,32 +651,41 @@ class CommunityGatheringScheduler {
             return true;
         }
 
+        const configuredTextChannelId = config.proposalChannelId || config.reportChannelId;
+        if (configuredTextChannelId && interaction.channelId !== configuredTextChannelId) {
+            await interaction.editReply({ content: '❌ This slot action must be used in the configured channel for this clan.' });
+            return true;
+        }
+
         if (!isAuthorizedClanOrganizer(interaction, config)) {
             await interaction.editReply({ content: '❌ Only Captain Bash organizers or administrators for this clan can confirm or cancel slots.' });
             return true;
         }
 
         const actorName = interaction.member?.displayName || interaction.user.username;
+        const legacyOrCurrentDate = action === 'cg_cancel'
+            ? (parts[2] || getISTDateKey(new Date()))
+            : (parts[2]?.includes('-') ? parts[2] : getISTDateKey(new Date()));
+        const slotCode = action === 'cg_slot' && parts[3] ? parts[3] : parts[2];
 
         if (action === 'cg_cancel') {
-            const res = await this.cancelSlot(clanKey, actorName);
+            const res = await this.cancelSlot(clanKey, actorName, legacyOrCurrentDate);
             if (!res.ok) {
                 await interaction.editReply({ content: `❌ ${res.error}` });
                 return true;
             }
-            await this.disablePromptButtons(interaction, `Cancelled by ${actorName}`);
-            await interaction.editReply({ content: `❌ **${res.clanDisplay}** gathering cancelled for today.` });
+            await this.refreshPromptMessage(interaction, tracker, legacyOrCurrentDate);
+            await interaction.editReply({ content: `❌ **${res.clanDisplay}** gathering cancelled for **${formatISTDate(getSlotStartTime(legacyOrCurrentDate, 0, 0))}**.` });
             return true;
         }
 
-        const slotCode = parts[2];
-        const res = await this.confirmSlot(clanKey, slotCode, actorName);
+        const res = await this.confirmSlot(clanKey, slotCode, actorName, { meetingDate: legacyOrCurrentDate });
         if (!res.ok) {
             await interaction.editReply({ content: `❌ ${res.error}` });
             return true;
         }
 
-        await this.disablePromptButtons(interaction, `Confirmed: ${res.windowLabel} by ${actorName}`);
+        await this.refreshPromptMessage(interaction, tracker, legacyOrCurrentDate);
         await interaction.editReply({
             content: `✅ **${res.clanDisplay}** gathering confirmed for **${res.dateLabel} • ${res.windowLabel}**!\nTracking starts automatically at **${formatISTTime(res.startTime)} IST** and runs continuously for **1 hour**.`,
         });
@@ -491,5 +700,8 @@ module.exports = {
     computeScheduledSlotWindow,
     formatSlotLabel,
     parseSlotDefinition,
+    getISTDateKey,
+    getSlotStartTime,
+    isValidISTDateKey,
     isAuthorizedClanOrganizer,
 };

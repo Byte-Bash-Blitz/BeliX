@@ -39,7 +39,7 @@ Apply [`database/attendance_45_minute_migration.sql`](database/attendance_45_min
 
 ### Community Gathering Tracker Setup
 
-Run [`database/community_gathering_migration.sql`](database/community_gathering_migration.sql) in the Supabase SQL editor. The tracker uses the existing environment values for all four clan voice channels, proposal/report channels, and organizer roles/users. It uses `COMMUNITY_GUILD_ID` for the community server, or the existing `OTHER_GUILD_ID` if that is the community server:
+Run [`database/community_gathering_migration.sql`](database/community_gathering_migration.sql) in the Supabase SQL editor before enabling the tracker. The migration adds clan/date-specific slot bookings and cancellation metadata while retaining existing sessions and attendance. Legacy config or member rows without a clan ID remain unassigned; review and associate those rows manually rather than assuming a clan. The tracker uses the existing environment values for all four clan voice channels, proposal/report channels, and organizer roles/users. It uses `COMMUNITY_GUILD_ID` for the community server, or the existing `OTHER_GUILD_ID` if that is the community server:
 
 ```env
 COMMUNITY_GATHERING_TRACKER_ENABLED=true
@@ -55,7 +55,7 @@ values
   ('ANOTHER_DISCORD_USER_ID', 'BELMONTS', 'BELMONTS', true);
 ```
 
-Daily slot booking prompts (`7:00 PM`, `7:30 PM`, `8:00 PM`, `8:30 PM`, or `Cancel Today`) are posted automatically to each clan's configured text channel (`CLAN_*_PROPOSAL_CHANNEL_ID`) at `COMMUNITY_PROMPT_HOUR:COMMUNITY_PROMPT_MINUTE` IST (default `18:00`, or manually via `/gathering slots`). Once a Captain Bash organizer confirms a slot, tracking starts automatically at that confirmed time, runs continuously for 1 hour, and posts the final meeting report (with per-member duration, rejoin count, and join/leave timestamps) to the clan's text channel (`CLAN_*_REPORT_CHANNEL_ID`). Clan members are matched from `community_clan_members` and their configured Discord clan role (`CLAN_*_ROLE_ID`).
+Daily slot prompts show the five fixed IST meeting start times (`7:00 PM`, `7:30 PM`, `8:00 PM`, `8:30 PM`, and `9:00 PM`) separately for each clan. They are posted to each clan's configured proposal channel (or report channel if no proposal channel is configured) at `COMMUNITY_PROMPT_HOUR:COMMUNITY_PROMPT_MINUTE` IST (default `18:00`). `/gathering slots` can post a clan-specific schedule; an optional `date:YYYY-MM-DD` selects another date. Confirmed bookings are persisted by community server, clan, date, and start time, and are restored after a bot restart. A cancellation records who cancelled and when, stops that clan's active tracking without finalizing attendance or duration, and leaves the slot available to book again. It does not generate a meeting report or qualify for gathering verification. Completed meetings continue to use actual voice join/leave timestamps; verification requires at least five members with one hour of attendance and a meeting duration of at least one hour. Clan members are matched from `community_clan_members` and their configured Discord clan role (`CLAN_*_ROLE_ID`).
 
 Use `/gathering status`, `/gathering members`, `/gathering attendance`, `/gathering config`, `/gathering start`, and `/gathering stop` in the configured community server, selecting the clan for each command. Commands require that clan's configured Captain Bash role/user ID or the Discord Administrator permission.
 

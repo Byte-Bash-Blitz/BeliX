@@ -51,6 +51,7 @@ class GatheringTracker {
         this.autoStartOnJoin = options.autoStartOnJoin === true;
         this.config = null;
         this.activeSession = null;
+        this.lastCompletedSession = null;
         this.attendance = new Map();
         this.initialized = false;
         this._queue = Promise.resolve();
@@ -225,7 +226,10 @@ class GatheringTracker {
             endTime: null,
             durationSeconds: secondsBetween(new Date(persisted.start_time), now),
             totalClanMembersParticipated: persisted.total_clan_members_participated || 0,
+            slotBookingId: persisted.slot_booking_id || null,
             status: 'live',
+            cancelledBy: persisted.cancelled_by || null,
+            cancelledAt: persisted.cancelled_at ? new Date(persisted.cancelled_at) : null,
         };
 
         const rows = await this.storage.getAttendance(persisted.gathering_id);
@@ -337,6 +341,9 @@ class GatheringTracker {
             durationSeconds: 0,
             totalClanMembersParticipated: 0,
             status: 'live',
+            slotBookingId: options.slotBookingId || null,
+            cancelledBy: null,
+            cancelledAt: null,
         };
         await this.storage.createSession(candidateSession);
         this.activeSession = candidateSession;
@@ -455,11 +462,11 @@ class GatheringTracker {
         return this.enqueue(() => this._startSession({}));
     }
 
-    startScheduledSession(startTime = new Date()) {
-        return this.enqueue(() => this._startSession({ startTime }));
+    startScheduledSession(startTime = new Date(), slotBookingId = null) {
+        return this.enqueue(() => this._startSession({ startTime, slotBookingId }));
     }
 
-    async _startSession({ startTime = null } = {}) {
+    async _startSession({ startTime = null, slotBookingId = null } = {}) {
         await this.refreshConfig();
         if (!this.isEnabledForConfig()) throw new Error('Gathering tracker is disabled or missing guild/channel configuration.');
         if (!this.activeSession) {
@@ -471,40 +478,53 @@ class GatheringTracker {
         if (!channel) throw new Error('Configured gathering voice channel was not found.');
 
         const sessionStart = startTime ? new Date(startTime) : new Date();
-        await this.ensureSession({ startTime: sessionStart });
+        await this.ensureSession({ startTime: sessionStart, slotBookingId });
         await this.reconcileCurrentVoiceMembers(false, sessionStart);
         return this.activeSession;
     }
 
-    stop(status = 'completed') {
-        return this.enqueue(() => this._stop(status));
+    stop(status = 'completed', cancellation = {}) {
+        return this.enqueue(() => this._stop(status, cancellation));
     }
 
-    async _stop(status = 'completed') {
+    async _stop(status = 'completed', cancellation = {}) {
         if (!this.activeSession) return null;
         this._clearSessionTimers();
         const now = new Date();
-        for (const attendance of this.attendance.values()) {
-            if (attendance.currentVoiceStatus === 'in-channel') {
-                await this.closeOpenIntervalsForAttendance(attendance, now);
-                attendance.lastLeaveTime = now;
-                attendance.currentVoiceStatus = 'outside';
-                attendance.attendanceStatus = 'present';
-                attendance.totalAttendanceSeconds = mergeIntervals(attendance.intervals, now);
-                await this.storage.upsertAttendance(attendance);
+        if (status !== 'cancelled') {
+            for (const attendance of this.attendance.values()) {
+                if (attendance.currentVoiceStatus === 'in-channel') {
+                    await this.closeOpenIntervalsForAttendance(attendance, now);
+                    attendance.lastLeaveTime = now;
+                    attendance.currentVoiceStatus = 'outside';
+                    attendance.attendanceStatus = 'present';
+                    attendance.totalAttendanceSeconds = mergeIntervals(attendance.intervals, now);
+                    await this.storage.upsertAttendance(attendance);
+                }
             }
         }
-        this.activeSession.endTime = now;
-        this.activeSession.durationSeconds = secondsBetween(this.activeSession.startTime, now);
+        this.activeSession.endTime = status === 'cancelled' ? null : now;
+        this.activeSession.durationSeconds = status === 'cancelled'
+            ? 0
+            : secondsBetween(this.activeSession.startTime, now);
         this.activeSession.status = status;
-        const finalAttendance = this.getLiveAttendance(now);
+        if (status === 'cancelled') {
+            this.activeSession.cancelledBy = cancellation.cancelledBy || null;
+            this.activeSession.cancelledAt = now;
+            this.lastCompletedSession = null;
+        }
+        const finalAttendance = status === 'cancelled' ? [] : this.getLiveAttendance(now);
         await this.storage.updateSession(this.activeSession);
         const completed = this.activeSession;
+        if (status === 'completed' && completed.slotBookingId && this.storage.completeSlotBooking) {
+            await this.storage.completeSlotBooking(completed.slotBookingId, completed.gatheringId);
+        }
         const persistenceNote = this.storage.dbAvailable() ? 'persisted=true' : 'persisted=false';
         console.log(`✓ [Gathering:${this.clanKey}] Session ${status}: ${completed.gatheringId} duration=${completed.durationSeconds}s (${persistenceNote})`);
 
         let reportResult = { posted: false, channelId: this.config?.reportChannelId || null };
         if (status === 'completed') {
+            this.lastCompletedSession = { session: completed, attendance: finalAttendance };
             reportResult = await this.publishReport(completed, finalAttendance);
         }
 

@@ -1,7 +1,7 @@
 const { SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits } = require('discord.js');
 const { COMMUNITY_CLAN_KEYS } = require('./communityGatheringManager');
 const { formatDuration, resolveMemberDisplayName, formatClanDisplayName } = require('./gatheringReport');
-const { isAuthorizedClanOrganizer, parseSlotDefinition } = require('./gatheringScheduler');
+const { isAuthorizedClanOrganizer } = require('./gatheringScheduler');
 
 function buildGatheringCommand() {
     const addClanOption = (command, required = true) => command.addStringOption(option => option
@@ -17,10 +17,10 @@ function buildGatheringCommand() {
         .addSubcommand(command => addClanOption(command.setName('members').setDescription('Show registered clan members currently in the gathering channel.')))
         .addSubcommand(command => addClanOption(command.setName('attendance').setDescription('Show live gathering attendance.')))
         .addSubcommand(command => addClanOption(command.setName('config').setDescription('Show gathering tracker configuration.')))
-        .addSubcommand(command => addClanOption(command.setName('slots').setDescription('Post today\'s time slot booking prompt in clan text channel(s).'), false)
+        .addSubcommand(command => addClanOption(command.setName('slots').setDescription('Post the five fixed IST meeting slots in clan text channel(s).'), false)
             .addStringOption(option => option
-                .setName('time')
-                .setDescription('Optional custom IST time slot (e.g. "11:18 PM" or "23:18").')
+                .setName('date')
+                .setDescription('IST meeting date in YYYY-MM-DD format (defaults to today).')
                 .setRequired(false)))
         .addSubcommand(command => addClanOption(command.setName('start').setDescription('Manually start a gathering session.')))
         .addSubcommand(command => addClanOption(command.setName('stop').setDescription('Manually stop a gathering session.')));
@@ -159,13 +159,8 @@ async function buildMembersEmbed(tracker) {
 }
 
 function resolveSlotBroadcastOptions(interaction) {
-    const timeInput = interaction.options.getString('time');
-    if (!timeInput) return { options: {} };
-    const customSlot = parseSlotDefinition(timeInput);
-    if (!customSlot) {
-        return { error: `❌ Invalid time format \`${timeInput}\`. Try e.g. \`11:18 PM\` or \`23:18\`.` };
-    }
-    return { options: { slots: [customSlot] } };
+    const meetingDate = interaction.options.getString('date');
+    return { options: meetingDate ? { meetingDate } : {} };
 }
 
 async function handleGatheringInteraction(interaction, gatheringManager) {

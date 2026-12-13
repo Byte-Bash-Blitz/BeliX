@@ -24,6 +24,7 @@ const { handleVoiceAssistant } = require('./features/voiceAssistant/voiceAssista
 const { groqVoice } = require('./features/voiceAssistant/groqVoice');
 const { getAllMembers, getAttendanceAnalytics, getWeeklyAttendanceReport, getLeaderboard, clearAllAttendanceData, clearOlderAttendanceData } = require('./database/db');
 const { CommunityGatheringManager } = require('./features/communityGathering/communityGatheringManager');
+const { verifyPBCSGatheringSubmission } = require('./features/communityGathering/gatheringSubmission');
 // Express setup
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -124,11 +125,16 @@ if (groqVoice.isConfigured()) {
 console.log('✓ All features loaded');
 
 // Track messages
-client.on('messageCreate', (message) => {
+client.on('messageCreate', async (message) => {
     if (!message.author.bot) {
         botStatus.lastMessageSent = new Date().toISOString();
         botStatus.totalMessagesSent++;
         recordDashboardEvent('message', `Message processed in ${message.guild?.name || 'direct messages'}`);
+        try {
+            await verifyPBCSGatheringSubmission(message, gatheringTracker);
+        } catch (error) {
+            console.error('Community gathering PBCS verification error:', error.message);
+        }
     }
 });
 
